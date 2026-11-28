@@ -82,6 +82,11 @@
   .made { margin-top: 2px; font-size: 14px; color: var(--muted); }
   .made .ok { color: var(--ok); font-weight: 600; }
   .file .ctl { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 10px; align-items: center; }
+  .pers { grid-column: 1 / -1; margin-top: 10px; padding: 10px; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--panel); }
+  .pers label { display: block; font-weight: 700; margin-bottom: 4px; }
+  .pers textarea { width: 100%; box-sizing: border-box; min-height: 74px; font: inherit; font-size: 16px; padding: 8px; border: 1px solid var(--line); border-radius: var(--r-s); resize: vertical; }
+  .pers .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+  .pers .row select { flex: 1; min-width: 150px; }
   .stepper { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: var(--r-s); overflow: hidden; background: var(--panel); }
   .stepper button { border: 0; background: transparent; color: var(--ink); width: 38px; height: 38px; font-size: 20px; cursor: pointer; }
   .stepper span { min-width: 30px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -342,7 +347,7 @@ __CORE__
       const src = await FF.readAny(data.slice(0), name);
       if (!src.items.length) throw new Error('No printable objects found.');
       const firstPlate = src.plateIds.length > 1 ? src.plateIds[0] : 'all';
-      S.entries.push({ id: S.nextId++, src, plate: firstPlate, copies: 1, scale: 100 });
+      S.entries.push({ id: S.nextId++, src, plate: firstPlate, copies: 1, scale: 100, text: FF.textParts(src)[0] || null, personal: null });
       setStatus('');
       if (remember) Recent.save({ id: name + '|' + data.byteLength, name, title: src.title, designer: src.meta.Designer || '', added: Date.now(), data, thumb: src.thumbs[src.plateIds[0]] || '' }).then(renderRecent);
     } catch (e) {
@@ -428,8 +433,112 @@ __CORE__
     } catch (err) { e.thumbGen = ''; }
     return e.thumbGen;
   }
+  // ---------- personalised names ----------
+  // Models made with Bambu Studio's text tool keep the name as its own part: swap in new names, one copy each.
+  const NAME_FONTS = [
+    { key: 'lilita', name: 'Lilita One', file: 'fonts/LilitaOne-Regular.ttf' },
+    { key: 'archivo', name: 'Archivo Black', file: 'fonts/ArchivoBlack-Regular.ttf' },
+    { key: 'titan', name: 'Titan One', file: 'fonts/TitanOne-Regular.ttf' },
+    { key: 'chewy', name: 'Chewy', file: 'fonts/Chewy-Regular.ttf' },
+    { key: 'pacifico', name: 'Pacifico (joined-up)', file: 'fonts/Pacifico-Regular.ttf' },
+    { key: 'lobster', name: 'Lobster (joined-up)', file: 'fonts/Lobster-Regular.ttf' },
+  ];
+  const fontCache = new Map(), userFonts = [];
+  let textEngine = null;
+  const loadScript = (src) => new Promise((res, rej) => { const el = document.createElement('script'); el.src = src; el.onload = res; el.onerror = () => rej(new Error('couldn’t load ' + src)); document.head.appendChild(el); });
+  const loadTextEngine = () => textEngine || (textEngine = Promise.all(['opentype.min.js', 'clipper.js', 'earcut.min.js'].map(loadScript)).then(() => loadScript('text3d.js')));
+  const hasOriginalFont = () => typeof window.pbDesktopFont === 'function';
+  function fontChoices(e) {
+    const list = [];
+    if (hasOriginalFont() && e.text.font) list.push({ key: 'orig', name: e.text.font + ' (original)' });
+    return list.concat(NAME_FONTS, userFonts);
+  }
+  async function getFont(e, key) {
+    const ck = key === 'orig' ? 'orig:' + e.text.font : key;
+    if (fontCache.has(ck)) return fontCache.get(ck);
+    await loadTextEngine();
+    let buf;
+    if (key === 'orig') {
+      buf = await window.pbDesktopFont(e.text.font); if (!buf) throw new Error(`The font “${e.text.font}” isn’t on this computer`);
+      if (!(buf instanceof ArrayBuffer)) buf = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+    }
+    else {
+      const f = NAME_FONTS.concat(userFonts).find((x) => x.key === key); if (!f) throw new Error('unknown font');
+      buf = f.data || await (await fetch(f.file)).arrayBuffer();
+    }
+    const font = opentype.parse(buf);
+    fontCache.set(ck, font); return font;
+  }
+  function personalPanel(e, i) {
+    const names = e.personal ? e.personal.names.join('\n') : e.text.text;
+    const fk = e.personal ? e.personal.fontKey : (hasOriginalFont() ? 'orig' : NAME_FONTS[0].key);
+    return `<div class="pers">
+      <label for="names${i}">Names</label>
+      <textarea id="names${i}" data-names="${i}" autocapitalize="words" spellcheck="false" placeholder="One name per line">${esc(names)}</textarea>
+      <div class="row"><select data-font="${i}" aria-label="Font">${fontChoices(e).map((f) => `<option value="${f.key}" ${f.key === fk ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}<option value="file">Use a font file…</option></select></div>
+      <p class="note">One name per line. Each name makes its own copy, in place of “${esc(e.text.text)}”. Long names are shrunk to fit.</p>
+    </div>`;
+  }
+  async function setPersonal(e, names, fontKey) {
+    names = names.map((n) => n.trim()).filter(Boolean);
+    const same = names.length === 1 && names[0] === e.text.text && (!e.personal || e.personal.fontKey === fontKey) && fontKey === (hasOriginalFont() ? 'orig' : '__none');
+    if (!names.length || same) { if (e.personal) { e.personal = null; e.copies = 1; refresh(); } return; }
+    const job = { oid: e.text.oid, partId: e.text.partId, names, fontKey, ready: null };
+    e.personal = job; e.copies = names.length;
+    job.ready = (async () => {
+      const font = await getFont(e, fontKey);
+      const fit = e.textFit || (e.textFit = FF.textFit(e.src, e.text));
+      const geo = new Map();
+      const fam = (() => { try { return font.getEnglishName('preferredFamily') || font.getEnglishName('fontFamily'); } catch (err) { return ''; } })();
+      job.fontName = fontKey === 'orig' ? e.text.font : fam || ((fontChoices(e).find((f) => f.key === fontKey) || {}).name || '').replace(/\s*\(.*\)$/, '');
+      job.geomFor = (name) => {
+        if (!geo.has(name)) {
+          const m = TEXT3D.replaceName(font, name, { text: e.text.text, box: fit.box }, { maxWidth: fit.maxWidth, bold: e.text.bold && fontKey === 'orig' });
+          geo.set(name, m && { mesh: m, v: Float32Array.from(m.verts), idx: Uint32Array.from(m.tris), xml: null });
+        }
+        return geo.get(name);
+      };
+      job.meshFor = (name) => { const g = job.geomFor(name); if (!g) return null; if (!g.xml) g.xml = TEXT3D.meshXml(g.mesh); return g.xml; };
+    })();
+    try { await job.ready; } catch (err) {
+      if (e.personal === job) { e.personal = null; e.copies = 1; }
+      if (fontKey === 'orig') { setStatus(`${err.message || err}, so I've used ${NAME_FONTS[0].name} instead.`, 'err'); return setPersonal(e, names, NAME_FONTS[0].key); }
+      setStatus('Couldn’t make the names: ' + (err.message || err), 'err');
+    }
+    if (e.personal === job) setStatus(`${names.length} name${names.length === 1 ? '' : 's'}: ${names.slice(0, 6).join(', ')}${names.length > 6 ? '…' : ''}`, 'ok');
+    refresh();
+  }
+  // everything personalised is ready before building
+  const personalReady = () => Promise.all(S.entries.map((e) => e.personal && e.personal.ready).filter(Boolean));
+  let namesTimer = null;
+  $('files').addEventListener('input', (ev) => {
+    const t = ev.target; if (!t.dataset.names) return;
+    const e = S.entries[+t.dataset.names];
+    clearTimeout(namesTimer);
+    namesTimer = setTimeout(() => { const sel = document.querySelector(`[data-font="${t.dataset.names}"]`); setPersonal(e, t.value.split('\n'), sel ? sel.value : NAME_FONTS[0].key); }, 600);
+  });
+  $('files').addEventListener('change', async (ev) => {
+    const t = ev.target; if (!t.dataset.font) return;
+    const i = +t.dataset.font, e = S.entries[i];
+    let key = t.value;
+    if (key === 'file') {
+      const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.ttf,.otf,font/ttf,font/otf';
+      const f = await new Promise((res) => { inp.onchange = () => res(inp.files[0]); inp.click(); });
+      if (!f) { refresh(); return; }
+      key = 'user' + (userFonts.length + 1);
+      userFonts.push({ key, name: f.name.replace(/\.(ttf|otf)$/i, ''), data: await f.arrayBuffer() });
+    }
+    const ta = document.querySelector(`[data-names="${i}"]`);
+    setPersonal(e, (ta ? ta.value : e.text.text).split('\n'), key);
+  });
+
   function renderFiles() {
     if (!S.entries.length) { $('files').innerHTML = ''; return; }
+    const act = document.activeElement, keep = act && act.dataset && act.dataset.names ? { i: act.dataset.names, a: act.selectionStart, b: act.selectionEnd, v: act.value } : null;
+    renderFilesNow();
+    if (keep) { const ta = document.querySelector(`[data-names="${keep.i}"]`); if (ta) { ta.value = keep.v; ta.focus(); try { ta.setSelectionRange(keep.a, keep.b); } catch (err) {} } }
+  }
+  function renderFilesNow() {
     $('files').innerHTML = S.entries.map((e, i) => {
       const src = e.src; const plates = src.plateIds;
       const thumb = src.thumbs[e.plate === 'all' ? plates[0] : e.plate] || madeThumb(i) || '';
@@ -444,9 +553,10 @@ __CORE__
           <div class="m">${esc(src.meta.Designer ? 'by ' + src.meta.Designer : src.fileName)}</div>
           <div class="made">${madeLine(src)}</div>
           <div class="ctl"><div style="grid-column:1/-1">${plateSel}</div><span class="m">Copies</span>
-            <span class="stepper"><button data-dec="${i}" aria-label="Fewer">−</button><span>${e.copies}</span><button data-inc="${i}" aria-label="More">+</button></span>
+            ${e.personal ? `<span class="m"><b>${e.copies}</b> (one per name)</span>` : `<span class="stepper"><button data-dec="${i}" aria-label="Fewer">−</button><span>${e.copies}</span><button data-inc="${i}" aria-label="More">+</button></span>`}
             <span class="sizes"><span class="m">Size</span><select data-scale="${i}" aria-label="Size">${[50, 60, 70, 75, 80, 90, 100, 110, 120, 125, 150, 175, 200].map((v) => `<option value="${v}" ${+e.scale === v ? 'selected' : ''}>${v}%</option>`).join('')}</select></span>
-            <button class="btn small" data-fill="${i}">Fill plate</button></div>
+            ${e.personal ? '' : `<button class="btn small" data-fill="${i}">Fill plate</button>`}</div>
+          ${e.text ? personalPanel(e, i) : ''}
         </div></div>`;
     }).join('');
   }
@@ -680,7 +790,8 @@ __CORE__
   }
   function partImage(pl, sc, dpr, colourOf, sig) {
     const e = S.entries[pl.ei], src = e.src, oid = pl.it.oid, T = pl.T, r = pl.rect;
-    const key = [e.id, oid, T.slice(0, 9).map((v) => v.toFixed(4)).join(','), sc.toFixed(4), dpr, sig].join('|');
+    const pe = e.personal, copyName = pe && pe.geomFor && oid === pe.oid && pl.key ? pe.names[+String(pl.key).split('|')[2] || 0] : '';
+    const key = [e.id, oid, T.slice(0, 9).map((v) => v.toFixed(4)).join(','), sc.toFixed(4), dpr, sig, copyName, pe ? pe.fontKey : ''].join('|');
     if (imgCache.has(key)) return imgCache.get(key);
     if (imgCache.size > 300) imgCache.clear();
     const k = sc * dpr, w = Math.ceil(r.w * k) + 2, h = Math.ceil(r.h * k) + 2;
@@ -691,7 +802,8 @@ __CORE__
     const zs = [], cols = [], nzs = [], pts = [];
     let zmin = Infinity, zmax = -Infinity;
     for (const l of FF.solidLeaves(src, oid)) {
-      const W = FF.mul(l.M, T), v = FF.vertsOf(src, l), { idx, paint } = FF.trisOf(src, l);
+      let W = FF.mul(l.M, T), v = FF.vertsOf(src, l), { idx, paint } = FF.trisOf(src, l);
+      if (copyName && l.id === pe.partId) { const g = pe.geomFor(copyName); if (g) { v = g.v; idx = g.idx; paint = new Uint8Array(idx.length / 3); } }
       const n = v.length / 3, P = new Float32Array(n * 3);
       for (let i = 0; i < n; i++) {
         const x = v[i * 3], y = v[i * 3 + 1], z = v[i * 3 + 2];
@@ -907,9 +1019,11 @@ __CORE__
     const btn = $('go'); btn.disabled = true; setStatus('Building…');
     try {
       const A = buildArgs();
+      await personalReady();
       const { blob, report } = await FF.build({ entries: S.entries, profiles: PROFILES, printer: A.p, processName: A.processName, slots: A.useSlots, slotOf: A.slotOf, layoutRes: S.layout, keepTemps: A.keepTemps, usedCount: A.usedCount });
       renderReport(report, A.p, A.useSlots);
       await deliver(blob, outName() + '.3mf', 'model/3mf', '3mf');
+      if (blob.size > 40 * 1048576) setStatus(`${$('status').textContent} It's a big file (${Math.round(blob.size / 1048576)} MB) because these models are very detailed, so the slicer may take a minute to open it.`, 'ok');
     } catch (e) {
       if (e && e.code === 'declined') setStatus('Save cancelled.');
       else { console.error(e); setStatus('Could not build: ' + (e && e.message || e), 'err'); }
@@ -932,7 +1046,9 @@ __CORE__
       const objF = block ? +((/key="extruder"\s+value="(\d+)"/.exec(block.split('<part')[0]) || [])[1] || 1) : 1;
       const info = FF.partInfo(src, pl.it.oid);
       for (const l of FF.solidLeaves(src, pl.it.oid)) {
-        const W = FF.mul(l.M, pl.T), v = FF.vertsOf(src, l), t = FF.trisOf(src, l);
+        const W = FF.mul(l.M, pl.T); let v = FF.vertsOf(src, l), t = FF.trisOf(src, l);
+        const pe = e.personal, nm = pe && pe.geomFor && pl.it.oid === pe.oid && l.id === pe.partId && pe.names[+String(pl.key).split('|')[2] || 0];
+        if (nm) { const g = pe.geomFor(nm); if (g) { v = g.v; t = { idx: g.idx, hex: new Map() }; } }
         const pi = info.get(l.id), f = (pi && pi.extruder) || objF;
         if (total) splits.push(total);
         tools.push(A.slotOf(pl.ei, f) - 1);
@@ -1071,6 +1187,7 @@ __CORE__
       if (A.p.keep) throw new Error('slicing works with the Flashforge printers');
       if (S.layout.plateCount > 1) throw new Error('everything needs to fit on one plate first');
       const proj = FF.buildProject(PROFILES, A.p, A.processName, A.useSlots, (S.entries.find((e) => e.src.project) || { src: {} }).src.project, S.layout, { keepTemps: A.keepTemps, usedCount: A.usedCount });
+      await personalReady();
       const input = sliceInput(A);
       const extra = { extruder_count: A.useSlots.length, mm_group_splits: input.splits, mm_group_tools: input.tools, gcode_role_tags: true, gcode_stats_block: true, wipe_tower_real: true };
       // Printers with a nozzle per colour (Creator 5) don't purge when switching: each toolhead keeps its own filament

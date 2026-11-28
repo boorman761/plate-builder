@@ -660,6 +660,9 @@ const FF = (() => {
           if (!sid) {
             sid = nid(); subIdMap.set(sk, sid);
             let mesh = l.obj.inner;
+            // personalised: this copy's name in place of the original text
+            const pe = e.personal, copy = pl.key ? +String(pl.key).split('|')[2] || 0 : 0;
+            if (pe && oid === pe.oid && l.id === pe.partId) { const nm = pe.names[copy]; const x = nm && pe.meshFor(nm); if (x) mesh = x; }
             if (/\b(pid|pindex|p1|p2|p3)="/.test(mesh)) mesh = mesh.replace(/\s(?:pid|pindex|p1|p2|p3)="[^"]*"/g, '');
             mesh = mesh.replace(/\sslic3rpe:custom_supports="/g, ' paint_supports="').replace(/\sslic3rpe:custom_seam="/g, ' paint_seam="');
             mesh = mesh.replace(paintAttrRe, (m, hex) => 'paint_color="' + walkPaint(hex, (st) => (st > 0 ? map(st) : 0)) + '"');
@@ -671,7 +674,9 @@ const FF = (() => {
         }
         rec.newId = nid();
         mainObjs.push(`  <object id="${rec.newId}" p:UUID="${uuid()}" type="model">\n   <components>\n${comps.join('\n')}\n   </components>\n  </object>`);
-        msObjs.push(cleanObjectSettings(modelSettingsObject(src, oid, rec.newId, leaves, (l) => subIdMap.get(key + '|' + l.path + '|' + l.id), map, pl.ei), targetProcess));
+        const pe = e.personal, copy = pl.key ? +String(pl.key).split('|')[2] || 0 : 0;
+        const named = pe && oid === pe.oid && pe.names[copy] ? { partId: pe.partId, text: pe.names[copy], font: pe.fontName } : null;
+        msObjs.push(cleanObjectSettings(modelSettingsObject(src, oid, rec.newId, leaves, (l) => subIdMap.get(key + '|' + l.path + '|' + l.id), map, pl.ei, named), targetProcess));
         objKey.set(key, rec);
       }
       items.push(`  <item objectid="${rec.newId}" p:UUID="${uuid()}" transform="${fmtT(pl.T)}" printable="1"/>`);
@@ -741,8 +746,16 @@ ${objs.join('\n')}
       return m;
     });
   }
-  function modelSettingsObject(src, oid, newId, leaves, newSubId, map, ei) {
-    const block = src.msObjects.get(oid);
+  function modelSettingsObject(src, oid, newId, leaves, newSubId, map, ei, named) {
+    let block = src.msObjects.get(oid);
+    // a personalised copy: record its name, so the text is still editable in Bambu Studio
+    if (block && named) block = block.replace(new RegExp(`(<part\\s+id="${named.partId}"[^>]*>)([\\s\\S]*?)(</part>)`), (m, a, body, z) => {
+      body = body.replace(/(<text_info\b[^>]*?\btext=")[^"]*(")/, (mm, p, q) => p + esc(named.text) + q);
+      if (named.font) body = body.replace(/(<text_info\b[^>]*?\bfont_name=")[^"]*(")/, (mm, p, q) => p + esc(named.font) + q);
+      body = body.replace(/\s*<mesh_stat\b[^>]*\/>/, '');
+      return a + body + z;
+    });
+    if (block) { const nm = named ? ` (${named.text})` : ''; if (nm) block = block.replace(/(<object\s+id="\d+"[^>]*>\s*<metadata\s+key="name"\s+value=")([^"]*)(")/, (m, p, v, q) => p + v + esc(nm) + q); }
     const fixMeta = (s, key, fn) => s.replace(new RegExp(`(<metadata\\s+key="${key}"\\s+value=")([^"]*)(")`, 'g'), (m, a, v, b) => a + fn(v) + b);
     const remap = (v) => { const k = +v; return k > 0 ? String(map(k)) : v; };
     if (block) {
@@ -766,6 +779,52 @@ ${objs.join('\n')}
     return `  <object id="${newId}">\n    <metadata key="name" value="${name}"/>\n    <metadata key="extruder" value="${map(1)}"/>\n${parts.join('\n')}\n  </object>`;
   }
 
-  return { readAny, readStl, buildProject, buildKeepProject, mul, vertsOf, trisOf, partInfo, solidLeaves, estimate, readSource, usedFilaments, selectedItems, layout, build, matchFilament, preset, normColour, lum, walkPaint, bboxOf };
+
+  // ---------- personalised names ----------
+  // Bambu Studio's text tool keeps editable text as its own part, with a <text_info> record of the wording and font.
+  function textParts(src) {
+    const out = [];
+    for (const [oid, block] of src.msObjects) {
+      block.replace(/<part\s+id="(\d+)"[^>]*>([\s\S]*?)<\/part>/g, (m, pid, body) => {
+        const t = /<text_info\b([^>]*)\/?>/.exec(body); if (!t) return m;
+        const info = attrs(t[1]); Object.keys(info).forEach((k) => { info[k] = unesc(info[k]); });
+        const leaf = leavesOf(src, oid).find((l) => l.id === +pid);
+        if (leaf) out.push({ oid, partId: +pid, info, leaf, text: info.text || '', font: info.font_name || '', bold: info.bold === '1' });
+        return m;
+      });
+    }
+    return out;
+  }
+  const inv = (M) => { // inverse of a row-vector transform (rotation/scale + translation)
+    const [a, b, c, d, e, f, g, h, i, x, y, z] = M;
+    const A = e * i - f * h, B = -(d * i - f * g), Cc = d * h - e * g, det = a * A + b * B + c * Cc;
+    const r = [A / det, -(b * i - c * h) / det, (b * f - c * e) / det, B / det, (a * i - c * g) / det, -(a * f - c * d) / det, Cc / det, -(a * h - b * g) / det, (a * e - b * d) / det];
+    return [...r, -(x * r[0] + y * r[3] + z * r[6]), -(x * r[1] + y * r[4] + z * r[7]), -(x * r[2] + y * r[5] + z * r[8])];
+  };
+  // Where the old name sits (in its own coordinates), and how wide a new one can be before it runs off the model.
+  function textFit(src, tp) {
+    const v = vertsOf(src, tp.leaf);
+    const box = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity, z0: Infinity, z1: -Infinity };
+    for (let i = 0; i < v.length; i += 3) {
+      box.x0 = Math.min(box.x0, v[i]); box.x1 = Math.max(box.x1, v[i]); box.y0 = Math.min(box.y0, v[i + 1]); box.y1 = Math.max(box.y1, v[i + 1]); box.z0 = Math.min(box.z0, v[i + 2]); box.z1 = Math.max(box.z1, v[i + 2]);
+    }
+    const toText = inv(tp.leaf.M), cx = (box.x0 + box.x1) / 2;
+    let left = Infinity, right = Infinity;
+    for (const l of solidLeaves(src, tp.oid)) {
+      if (l === tp.leaf || l.id === tp.leaf.id) continue;
+      const W = mul(l.M, toText), u = vertsOf(src, l);
+      let bx0 = Infinity, bx1 = -Infinity;
+      for (let i = 0; i < u.length; i += 3) {
+        const x = u[i], y = u[i + 1], z = u[i + 2];
+        const Y = x * W[1] + y * W[4] + z * W[7] + W[10]; if (Y < box.y0 || Y > box.y1) continue;
+        const X = x * W[0] + y * W[3] + z * W[6] + W[9]; if (X < bx0) bx0 = X; if (X > bx1) bx1 = X;
+      }
+      if (bx1 > bx0) { left = Math.min(left, cx - bx0); right = Math.min(right, bx1 - cx); }
+    }
+    const room = isFinite(left) && isFinite(right) ? 2 * Math.min(left, right) * 0.88 : 0;
+    return { box, maxWidth: Math.max(room, box.x1 - box.x0) };
+  }
+
+  return { textParts, textFit, readAny, readStl, buildProject, buildKeepProject, mul, vertsOf, trisOf, partInfo, solidLeaves, estimate, readSource, usedFilaments, selectedItems, layout, build, matchFilament, preset, normColour, lum, walkPaint, bboxOf };
 })();
 if (typeof module !== 'undefined') module.exports = FF;

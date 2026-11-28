@@ -21,6 +21,13 @@ Read README.md for the layout. This file holds what was learned the hard way.
 - Creator 5 (a toolhead per colour): flush volumes 0 (purge_in_prime_tower = 0); the engine's real wipe tower prints at ~20 mm/s, so tower moves are raised to 80 mm/s; parked toolheads go to standby (−80 °C) and are heated ~45 s before use (toolheadGcode in app.html).
 - **Still broken:** multi-colour Creator 5 prints from the phone slicer make a mess at colour changes (grey blobs/strings). Suspects: no Z lift on the travel to the tower after a toolchange; only 0.8 mm unretract after the printer's own toolchange. Next step: compare with a sliced 3MF exported from Flash Studio Desktop for the same plate. Until then, multi-colour Creator 5 prints go through Flash Studio.
 
+## Personalised names
+- Bambu Studio's text tool stores editable text as its own part with `<text_info text=… font_name=… bold=…/>` in model_settings.config. FF.textParts finds it; FF.textFit measures the old name's box (in the part's own coordinates) and how wide a new name can be at that height before running off the body.
+- core/text3d.js (opentype.js + clipper-lib + earcut, loaded only when needed) makes each new name: letter height matched by setting the old name in the same font, centred where it was, shrunk evenly if too wide, extruded flat over the old name's depth. Meshes are checked watertight in tests.
+- entry.personal = { oid, partId, names, fontKey, geomFor, meshFor }: copies = one per name; build swaps the mesh for copy c and writes the new text and font into text_info, so it stays editable in Bambu Studio. The bed preview and phone slicer use the new names too.
+- Fonts: six OFL/Apache fonts in web/fonts; the desktop app can also use the designer's original font if it's installed (window.pbDesktopFont → main reads Windows' font folders).
+- Detailed models (the reindeer sweater is 1M triangles) make big files, as every copy carries its own mesh copy (see Formats). The app warns over 40 MB.
+
 ## Printer API (Flashforge, port 8898)
 - POST /detail {serialNumber, checkCode} → status, name, matlStationInfo.slotInfos.
 - POST /uploadGcode multipart (gcodeFile) with headers serialNumber, checkCode, fileSize, printNow, levelingBeforePrint, flowCalibration, timeLapseVideo, useMatlStation, gcodeToolCnt, materialMappings (base64 JSON of {toolId, slotId, materialName, toolMaterialColor, slotMaterialColor}); no firstLayerInspection header for Creator 5. Mappings only apply to .3mf uploads on Creator 5.

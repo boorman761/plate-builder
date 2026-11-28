@@ -1,6 +1,6 @@
 // Runs alongside Plate Builder in the desktop app. It uses the same code as the Safari add-on's
 // Plate Builder part (addon/src/bridge.js), but reaches the printer through the app instead of the add-on.
-const { ipcRenderer, webFrame } = require('electron');
+const { ipcRenderer, webFrame, contextBridge } = require('electron');
 // Windows' share panel isn't useful here: built files are saved to Documents\Plate Builder instead.
 webFrame.executeJavaScript('try { delete Navigator.prototype.share; delete Navigator.prototype.canShare; } catch (e) {}');
 const JSZip = require('jszip');
@@ -15,6 +15,8 @@ const GM = {
     });
   },
 };
+// fonts installed on this computer, for personalised names in the designer's original font
+contextBridge.exposeInMainWorld('pbDesktopFont', (family) => ipcRenderer.invoke('pb-font', String(family || '')));
 const toArrayBuffer = (u8) => u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
 
 ipcRenderer.on('pb-status', (e, text, kind) => {

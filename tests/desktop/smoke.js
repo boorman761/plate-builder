@@ -29,7 +29,7 @@ const FIX = path.join(ROOT, 'tests', 'fixtures');
   fs.writeFileSync(fakeBS, '#!/bin/sh\necho "$1" > ' + JSON.stringify(openedB) + '\n'); fs.chmodSync(fakeBS, 0o755);
   const app = await _electron.launch({ executablePath: process.env.ELECTRON || require('electron'), args: [path.join(ROOT, 'desktop'), '--no-sandbox'], env: { ...process.env, HOME: home, PB_TEST: '1', PB_FLASH_STUDIO: fakeFS, PB_BAMBU_STUDIO: fakeBS, XDG_DOWNLOAD_DIR: path.join(home, 'Downloads') } });
   const win = await app.firstWindow();
-  const errs = []; win.on('pageerror', (e) => errs.push(e.message));
+  const errs = []; win.on('pageerror', (e) => errs.push(e.message)); win.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errs.push(m.text()); });
   await win.waitForLoadState('domcontentloaded'); await win.waitForTimeout(1500);
   const ok = (name, cond) => console.log((cond ? 'PASS ' : 'FAIL ') + name);
   ok('app loads', (await win.title()).length > 0 && !!(await win.$('#pick')));
@@ -68,6 +68,22 @@ const FIX = path.join(ROOT, 'tests', 'fixtures');
   console.log('  status:', await win.textContent('#status'));
   await win.selectOption('#model', 'Creator 5 Pro'); await win.waitForTimeout(300);
   ok('Back to Flash Studio label', (await win.textContent('#go')).trim() === 'Open in Flash Studio');
+  // 4d. personalised names, in the designer's font from this computer
+  {
+    const JSZip = require(path.join(ROOT, 'desktop', 'node_modules', 'jszip'));
+    const z = await JSZip.loadAsync(fs.readFileSync(path.join(FIX, 'name-tag.3mf')));
+    const family = process.env.TEST_FONT || 'DejaVu Sans';
+    z.file('Metadata/model_settings.config', (await z.file('Metadata/model_settings.config').async('string')).replace(/font_name="[^"]*"/, `font_name="${family}"`));
+    fs.mkdirSync(path.join(home, 'work'), { recursive: true }); const tag = path.join(home, 'work', 'tag.3mf'); /* not the watched Downloads folder */ fs.writeFileSync(tag, await z.generateAsync({ type: 'nodebuffer' }));
+    await win.evaluate(() => { document.querySelectorAll('[data-del]').forEach(() => {}); });
+    await win.setInputFiles('#pick', tag); await win.waitForSelector('[data-names]');
+    ok('Names: original font offered', (await win.locator('[data-font]').last().inputValue()) === 'orig');
+    const t0 = Date.now(); const got = await win.evaluate(async (f) => { const b = await window.pbDesktopFont(f); return b ? b.byteLength : 0; }, family); console.log('  font bytes', got, (Date.now() - t0) + ' ms');
+    console.log('  name boxes:', await win.locator('[data-names]').count()); await win.locator('[data-names]').last().fill('Emma\nJack'); await win.waitForTimeout(9000); console.log('  copies text:', await win.evaluate(() => [...document.querySelectorAll('#files .ctl')].map((c) => c.textContent.replace(/\s+/g, ' ')).pop()));
+    const st = await win.textContent('#status');
+    console.log('  status:', st);
+    ok('Names: made with the installed original font', /2 names/.test(st));
+  }
   // 5. printer: settings check goes through the app
   await win.evaluate(() => window.postMessage({ id: 't1', type: 'pb-settings' }, location.origin));
   await win.waitForSelector('#pbp'); await win.fill('#pbp-ip', '127.0.0.1'); await win.fill('#pbp-serial', 'SN'); await win.fill('#pbp-code', '1');

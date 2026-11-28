@@ -1,7 +1,7 @@
 {
   "name": "plate-builder-desktop",
   "productName": "Plate Builder",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Combine 3D model files onto one plate and convert them for Flashforge printers.",
   "main": "src/main.js",
   "private": true,
@@ -13,7 +13,8 @@
   },
   "dependencies": {
     "jszip": "^3.10.1",
-    "electron-updater": "^6.8.11"
+    "electron-updater": "^6.8.11",
+    "opentype.js": "^2.0.0"
   },
   "devDependencies": {
     "electron": "^45.4.1",
