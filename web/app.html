@@ -102,6 +102,19 @@
   .pers textarea { width: 100%; box-sizing: border-box; min-height: 74px; font: inherit; font-size: 16px; padding: 8px; border: 1px solid var(--line); border-radius: var(--r-s); resize: vertical; }
   .pers .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
   .pers .row select { flex: 1; min-width: 150px; }
+  details.more { grid-column: 1 / -1; margin-top: 10px; }
+  details.more summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
+  details.more .row { margin-top: 8px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; }
+  label.opt { display: block; margin-top: 8px; font-weight: 400; }
+  label.opt span { display: block; font-size: 14px; color: var(--muted, #555); margin-bottom: 2px; }
+  label.opt input[type=range] { width: 100%; }
+  label.opt input[type=text] { width: 100%; box-sizing: border-box; }
+  label.check { display: flex; gap: 8px; align-items: center; margin-top: 10px; font-weight: 400; }
+  label.check input { width: 20px; height: 20px; flex: none; }
+  .namecols { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 8px; }
+  .namecols label { display: flex; align-items: center; gap: 6px; font-weight: 400; }
+  .row input[type=color], .namecols input[type=color] { width: 44px; height: 36px; padding: 2px; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--panel); }
   .addname { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; margin-top: 10px; font-weight: 600; }
   .addname input { width: 20px; height: 20px; }
   .stepper { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: var(--r-s); overflow: hidden; background: var(--panel); }
@@ -226,6 +239,7 @@
     <input id="pick" type="file" accept=".3mf,.stl,.obj,.scad,.zip,application/zip,model/3mf,model/stl,application/vnd.ms-package.3dmanufacturing-3dmodel+xml,application/sla,application/octet-stream" multiple>
     <p class="note">3MF files bring their colours and settings. STL and OBJ files are plain shapes: pick their colour in Colours below. OpenSCAD (.scad) files open in Customise, and zips are opened for you.</p>
     <div id="recent" hidden></div>
+      <div id="favs" hidden></div>
   </section>
 
   <section class="block">
@@ -385,7 +399,7 @@ __CORE__
       const src = await FF.readAny(data.slice(0), name);
       if (!src.items.length) throw new Error('No printable objects found.');
       const firstPlate = src.plateIds.length > 1 ? src.plateIds[0] : 'all';
-      S.entries.push({ id: S.nextId++, src, plate: firstPlate, copies: 1, scale: 100, text: FF.textParts(src)[0] || null, personal: null });
+      S.entries.push({ id: S.nextId++, src, plate: firstPlate, copies: 1, scale: 100, text: FF.textParts(src)[0] || null, personal: null, fileData: data.slice(0) });
       setStatus('');
       if (remember) Recent.save({ id: name + '|' + data.byteLength, name, title: src.title, designer: src.meta.Designer || '', added: Date.now(), data, thumb: src.thumbs[src.plateIds[0]] || '' }).then(renderRecent);
     } catch (e) {
@@ -402,7 +416,7 @@ __CORE__
   // Recently added files, kept on this device so a plate can be rebuilt without downloading again.
   const Recent = {
     KEEP: 10,
-    db() { return this._db || (this._db = new Promise((res, rej) => { try { const r = indexedDB.open('ffpb', 1); r.onupgradeneeded = () => r.result.createObjectStore('files', { keyPath: 'id' }); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } })); },
+    db() { return this._db || (this._db = new Promise((res, rej) => { try { const r = indexedDB.open('ffpb', 2); r.onupgradeneeded = () => { const db = r.result; if (!db.objectStoreNames.contains('files')) db.createObjectStore('files', { keyPath: 'id' }); if (!db.objectStoreNames.contains('favs')) db.createObjectStore('favs', { keyPath: 'id' }); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } })); },
     async tx(mode, fn) { const db = await this.db(); return new Promise((res, rej) => { const t = db.transaction('files', mode); const st = t.objectStore('files'); const out = fn(st); t.oncomplete = () => res(out && out.result); t.onerror = () => rej(t.error); }); },
     async all() { try { const list = await this.tx('readonly', (st) => st.getAll()); return (list || []).sort((x, y) => y.added - x.added); } catch (e) { return []; } },
     async save(rec) { try { await this.tx('readwrite', (st) => st.put(rec)); const list = await this.all(); for (const old of list.slice(this.KEEP)) await this.del(old.id); } catch (e) {} },
@@ -654,48 +668,126 @@ __CORE__
     const font = opentype.parse(buf);
     fontCache.set(ck, font); return font;
   }
+  // ---------- names: options ----------
+  const NAME_DEFAULTS = { size: 100, dx: 0, dy: 0, turn: 0, line2: '', line2Size: 50, symbol: 'none', symbolWhere: 'after', backing: false, style: 'raised', colourMode: 'as-is', oneColour: '#FFFFFF', colours: {} };
+  const PALETTE = ['#E53935', '#1E88E5', '#43A047', '#FDD835', '#8E24AA', '#FB8C00', '#EC407A', '#00ACC1', '#FFFFFF', '#212121'];
+  const COLOUR_WORDS = { red: '#E53935', blue: '#1E88E5', green: '#43A047', yellow: '#FDD835', purple: '#8E24AA', orange: '#FB8C00', pink: '#EC407A', teal: '#00ACC1', white: '#FFFFFF', black: '#212121', gold: '#D4AF37', silver: '#C0C0C0', grey: '#9E9E9E', gray: '#9E9E9E', brown: '#795548' };
+  const opts = (e) => e.nameOpts || (e.nameOpts = JSON.parse(JSON.stringify(NAME_DEFAULTS)));
+  const optsDefault = (e) => { const o = opts(e); return Object.keys(NAME_DEFAULTS).every((k) => k === 'colours' || k === 'oneColour' || o[k] === NAME_DEFAULTS[k]); };
+  // "Emma | Christmas 2026 | pink": name, its own second line, its own colour
+  function parseLine(raw) {
+    const p = raw.split('|').map((x) => x.trim());
+    const c = (p[2] || '').toLowerCase(), colour = /^#?[0-9a-f]{6}$/.test(c) ? ('#' + c.replace('#', '')).toUpperCase() : COLOUR_WORDS[c] || null;
+    return { name: p[0] || '', line2: p.length > 1 && p[1] !== '' ? p[1] : null, colour };
+  }
+  const nameLines = (e) => (e.namesRaw || '').split('\n').map((n) => n.replace(/\t/g, ' | ').trim()).filter(Boolean);
+  const objExtruder = (src, oid) => { const block = src.msObjects.get(oid) || ''; return +((/key="extruder"\s+value="(\d+)"/.exec(block.split('<part')[0]) || [])[1] || 1); };
+  // the colours the names need, as extra filaments after the model's own
+  function syncNameFilaments(e, lines) {
+    const src = e.src, o = opts(e);
+    if (!e.origFils) e.origFils = src.filaments.map((f) => Object.assign({}, f));
+    const wanted = new Map();
+    lines.forEach((raw, i) => {
+      const pl = parseLine(raw);
+      let c = pl.colour;
+      if (!c && o.colourMode === 'one') c = o.oneColour;
+      if (!c && o.colourMode === 'each') c = o.colours[pl.name] || PALETTE[i % PALETTE.length];
+      if (c) wanted.set(raw, c.toUpperCase());
+    });
+    const cols = [...new Set(wanted.values())], type = (src.filaments[0] || {}).type || 'PLA';
+    const before = JSON.stringify(src.filaments.map((f) => f.colour));
+    src.filaments = e.origFils.map((f) => Object.assign({}, f)).concat(cols.map((c) => ({ colour: c, type, name: '' })));
+    e.nameFils = cols.map((c, i) => e.origFils.length + 1 + i);
+    e.filOf = (raw) => { const c = wanted.get(raw); return c ? e.origFils.length + 1 + cols.indexOf(c) : null; };
+    return before !== JSON.stringify(src.filaments.map((f) => f.colour));
+  }
+  function nameRangeLabel(v, unit) { return (v > 0 ? '+' : '') + v + unit; }
   function personalPanel(e, i) {
-    const names = e.personal ? e.personal.names.join('\n') : e.text.added ? '' : e.text.text;
-    const was = e.text.unknown ? 'the old name' : `“${esc(e.text.text)}”`;
-    const fk = e.personal ? e.personal.fontKey : e.text.added ? e.nameFont : (hasOriginalFont() && e.text.font ? 'orig' : NAME_FONTS[0].key);
+    const o = opts(e), t = e.text;
+    const names = e.namesRaw != null ? e.namesRaw : t.added ? '' : t.text;
+    const was = t.unknown ? 'the old name' : `“${esc(t.text)}”`;
+    const fk = e.fontKey || (t.added ? e.nameFont : (hasOriginalFont() && t.font ? 'orig' : NAME_FONTS[0].key));
+    const sel = (key, list, val, label) => `<select data-nopt="${key}" data-i="${i}" aria-label="${label}">${list.map(([v, l]) => `<option value="${v}" ${String(val) === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+    const slider = (key, label, min, max, step, unit) => `<label class="opt"><span>${label} <b>${key === 'size' ? o[key] + '%' : nameRangeLabel(o[key], unit)}</b></span><input type="range" data-nopt="${key}" data-i="${i}" min="${min}" max="${max}" step="${step}" value="${o[key]}"></label>`;
+    const lines = nameLines(e);
+    const each = o.colourMode === 'each' ? `<div class="namecols">${(lines.length ? lines : [t.text || 'Name']).map((raw, k) => { const pl = parseLine(raw); const c = pl.colour || o.colours[pl.name] || PALETTE[k % PALETTE.length]; return `<label><input type="color" data-ncol="${esc(pl.name)}" data-i="${i}" value="${c}"> ${esc(pl.name)}</label>`; }).join('')}</div>` : '';
     return `<div class="pers">
       <label for="names${i}">Names</label>
       <textarea id="names${i}" data-names="${i}" autocapitalize="words" spellcheck="false" placeholder="One name per line">${esc(names)}</textarea>
-      <div class="row"><select data-font="${i}" aria-label="Font">${fontOptions(e, fk)}<option value="file">Use a font file…</option></select></div>
-      ${e.text.added ? `<div class="row"><select data-namecol="${i}" aria-label="Name colour"><option value="same" ${e.text.colour === 'same' ? 'selected' : ''}>Name in the model’s colour</option><option value="second" ${e.text.colour === 'second' ? 'selected' : ''}>Name in a second colour</option></select><button class="btn small" data-unname="${i}">Remove the name</button></div>` : ''}
-      <p class="note">${e.text.added ? `One name per line. Each name makes its own copy. ${e.text.mode === 'frame' ? 'The name stands in the open space of the frame and is joined to it, so it prints as one piece. Joined-up fonts hold together best.' : 'The name is raised 1 mm on the top.'} Long names are shrunk to fit.` : `One name per line. Each name makes its own copy, in place of ${was}. Long names are shrunk to fit.${e.text.unknown ? ' This model’s name wasn’t saved as editable text, so new names are sized to fill the old name’s space. Pick a font that looks close.' : ''}`}</p>
+      <div class="row"><select data-font="${i}" aria-label="Font">${fontOptions(e, fk)}<option value="file">Use a font file…</option></select><button class="btn small" data-loadnames="${i}">Load a list…</button>${t.added ? `<button class="btn small" data-unname="${i}">Remove the name</button>` : ''}</div>
+      <p class="note">${t.added ? `One name per line; each name makes its own copy. ${t.mode === 'frame' ? 'The name stands in the open space of the frame, joined to it. Joined-up fonts hold together best, or tick “Backing”.' : ''}` : `One name per line; each name makes its own copy, in place of ${was}.${t.unknown ? ' This model’s name wasn’t saved as editable text, so new names fill the old name’s space. Pick a font that looks close.' : ''}`} Long names are shrunk to fit. To give one name its own second line or colour, write it like <i>Emma | 2026 | pink</i>.</p>
+      <details class="more" ${e.moreOpen ? 'open' : ''} data-more="${i}"><summary>More name options</summary>
+        <div class="grid2">
+          ${slider('size', 'Size', 50, 150, 5, '%')}
+          ${slider('turn', 'Turn', -45, 45, 1, '°')}
+          ${slider('dx', 'Left / right', -30, 30, 0.5, ' mm')}
+          ${slider('dy', 'Down / up', -20, 20, 0.5, ' mm')}
+        </div>
+        <label class="opt"><span>Second line</span><input type="text" data-nopt="line2" data-i="${i}" value="${esc(o.line2)}" placeholder="For example 2026 or Baby’s first Christmas"></label>
+        <div class="row">${sel('line2Size', [[35, 'Second line small'], [50, 'Second line medium'], [70, 'Second line large']], o.line2Size, 'Second line size')}</div>
+        <div class="row">${sel('symbol', [['none', 'No symbol'], ['heart', 'Heart'], ['star', 'Star'], ['snowflake', 'Snowflake'], ['tree', 'Christmas tree'], ['paw', 'Paw print']], o.symbol, 'Symbol')}${sel('symbolWhere', [['after', 'After the name'], ['before', 'Before the name'], ['both', 'Both sides']], o.symbolWhere, 'Where the symbol goes')}</div>
+        <label class="check"><input type="checkbox" data-nopt="backing" data-i="${i}" ${o.backing ? 'checked' : ''}> Backing behind the letters (holds separate letters together)</label>
+        ${t.added && t.mode === 'top' ? `<div class="row">${sel('style', [['raised', 'Raised name'], ['flush', 'Flush (inlaid) name'], ['cut', 'Cut into the surface']], o.style, 'Name style')}</div>` : ''}
+        <div class="row">${sel('colourMode', [['as-is', t.added ? 'Name in the model’s colour' : 'Name in its own colour'], ['one', 'Pick a colour for the names'], ['each', 'A different colour for each name']], o.colourMode, 'Name colours')}${o.colourMode === 'one' ? `<input type="color" data-nopt="oneColour" data-i="${i}" value="${o.oneColour}" aria-label="Name colour">` : ''}</div>
+        ${each}
+      </details>
     </div>`;
   }
-  async function setPersonal(e, names, fontKey) {
-    names = names.map((n) => n.trim()).filter(Boolean);
-    const same = names.length === 1 && names[0] === e.text.text && (!e.personal || e.personal.fontKey === fontKey) && fontKey === (hasOriginalFont() ? 'orig' : '__none');
-    if (!names.length || same) { if (e.personal) { e.personal = null; e.copies = 1; refresh(); } return; }
-    const job = { oid: e.text.oid, partId: e.text.partId, names, fontKey, ready: null };
-    e.personal = job; e.copies = names.length;
+  // (Re)makes the names for an entry from its text box and options.
+  async function updateNames(e) {
+    const t = e.text; if (!t) return;
+    const o = opts(e), fontKey = e.fontKey || (t.added ? e.nameFont : (hasOriginalFont() && t.font ? 'orig' : NAME_FONTS[0].key));
+    let lines = nameLines(e);
+    const fontChanged = fontKey !== (t.added ? e.nameFont : (hasOriginalFont() && t.font ? 'orig' : '__none'));
+    if (!lines.length && (t.added || !optsDefault(e) || fontChanged)) lines = [t.added ? 'Name' : t.text || 'Name'];
+    if (lines.length === 1 && lines[0] === t.text && !t.added && !fontChanged && optsDefault(e)) lines = [];
+    const filsChanged = syncNameFilaments(e, lines);
+    if (!lines.length) { if (e.personal) { e.personal = null; e.copies = 1; } if (filsChanged) filesChanged(); else refresh(); return; }
+    const job = { oid: t.oid, partId: t.partId, names: lines, fontKey, ready: null, ver: (e.personal ? e.personal.ver : 0) + 1 };
+    e.personal = job; e.copies = lines.length;
+    const designed = (() => { const p = FF.partInfo(e.src, t.oid).get(t.partId); return (p && p.extruder) || objExtruder(e.src, t.oid); })();
     job.ready = (async () => {
       const font = await getFont(e, fontKey);
-      const fit = e.textFit || (e.textFit = FF.textFit(e.src, e.text));
+      const fit = e.textFit || (e.textFit = FF.textFit(e.src, t));
       const geo = new Map();
       const fam = (() => { try { return font.getEnglishName('preferredFamily') || font.getEnglishName('fontFamily'); } catch (err) { return ''; } })();
-      job.fontName = fontKey === 'orig' ? e.text.font : fam || ((fontChoices(e).find((f) => f.key === fontKey) || {}).name || '').replace(/\s*\(.*\)$/, '');
-      job.geomFor = (name) => {
-        if (!geo.has(name)) {
-          let m = TEXT3D.replaceName(font, name, { text: e.text.refText || e.text.text, box: fit.box }, { maxWidth: fit.maxWidth, bold: e.text.bold && fontKey === 'orig' });
-          if (m && fit.axes) m = FF.fromTextAxes(fit.axes, m); // name part with no saved text: back into the part's own axes
-          geo.set(name, m && { mesh: m, v: Float32Array.from(m.verts), idx: Uint32Array.from(m.tris), xml: null });
+      job.fontName = fontKey === 'orig' ? t.font : fam || ((fontChoices(e).find((f) => f.key === fontKey) || {}).name || '').replace(/\s*\(.*\)$/, '');
+      job.textFor = (raw) => parseLine(raw).name;
+      // the copy's own filament: the whole name, or just the letters when there's a backing
+      job.extFor = (raw) => { const f = e.filOf(raw); return o.backing ? null : f; };
+      job.geomFor = (raw) => {
+        if (!geo.has(raw)) {
+          const pl = parseLine(raw), f = e.filOf(raw);
+          let m = TEXT3D.nameMesh(font, pl.name, { text: t.refText || t.text, box: fit.box }, {
+            maxWidth: fit.maxWidth, maxHeight: fit.maxHeight, centreY: t.added && t.mode === 'top' && (pl.line2 != null ? pl.line2 : o.line2) ? 0 : null, bold: t.bold && fontKey === 'orig', line2: pl.line2 != null ? pl.line2 : o.line2, line2Size: o.line2Size,
+            symbol: o.symbol, symbolWhere: o.symbolWhere, lift: t.added && t.mode === 'frame', adj: { size: o.size, dx: o.dx, dy: o.dy, turn: o.turn },
+            backing: o.backing ? 1.6 : 0 });
+          let paint = null;
+          if (m) {
+            if (o.backing && f && f !== designed) paint = Uint8Array.from(m.letters, (l) => (l ? f : 0));
+            if (fit.axes) m = FF.fromTextAxes(fit.axes, m); // name part with no saved text: back into the part's own axes
+          }
+          const hex = new Map(); if (paint) paint.forEach((st, k) => { if (st) hex.set(k, FF.paintHex(st)); });
+          geo.set(raw, m && { mesh: m, v: Float32Array.from(m.verts), idx: Uint32Array.from(m.tris), paint: paint || new Uint8Array(m.tris.length / 3), hex, xml: null });
         }
-        return geo.get(name);
+        return geo.get(raw);
       };
-      job.meshFor = (name) => { const g = job.geomFor(name); if (!g) return null; if (!g.xml) g.xml = TEXT3D.meshXml(g.mesh); return g.xml; };
+      job.meshFor = (raw) => { const g = job.geomFor(raw); if (!g) return null; if (!g.xml) g.xml = TEXT3D.meshXml(g.mesh, (k) => g.hex.get(k)); return g.xml; };
+      for (const raw of lines.slice(0, 3)) job.geomFor(raw); // catch font problems now
     })();
     try { await job.ready; } catch (err) {
       if (e.personal === job) { e.personal = null; e.copies = 1; }
-      if (fontKey === 'orig') { setStatus(`${err.message || err}, so I've used ${NAME_FONTS[0].name} instead.`, 'err'); return setPersonal(e, names, NAME_FONTS[0].key); }
+      if (fontKey === 'orig' || fontKey.startsWith('pc:')) { setStatus(`${err.message || err}, so I've used ${NAME_FONTS[0].name} instead.`, 'err'); e.fontKey = NAME_FONTS[0].key; return updateNames(e); }
       setStatus('Couldn’t make the names: ' + (err.message || err), 'err');
     }
-    if (e.personal === job) setStatus(`${names.length} name${names.length === 1 ? '' : 's'}: ${names.slice(0, 6).join(', ')}${names.length > 6 ? '…' : ''}`, 'ok');
-    refresh();
+    const shown = lines.map((l) => parseLine(l).name);
+    if (e.personal === job) setStatus(`${shown.length} name${shown.length === 1 ? '' : 's'}: ${shown.slice(0, 6).join(', ')}${shown.length > 6 ? '…' : ''}`, 'ok');
+    imgCache.clear();
+    if (filsChanged) filesChanged(); else refresh();
   }
+  // older callers
+  const setPersonal = (e, names, fontKey) => { e.namesRaw = names.join('\n'); e.fontKey = fontKey; return updateNames(e); };
+
   // ---------- adding a name to a model without one ----------
   // Finds the open space in a frame (or the flat top), puts a name there that matches the model's thickness,
   // and from then on it works like any other name part: one copy per name, any font.
@@ -704,6 +796,7 @@ __CORE__
     setStatus('Finding a place for the name…');
     await loadTextEngine();
     const oid = e.src.items[0].oid, first = 'Name';
+    FF.removeExtraPart(e.src, oid, 'name');
     let key = 'pacifico', font = await getFont(e, key), nb = textBox(font, first);
     let pl = FF.namePlacement(e.src, oid, (nb.x1 - nb.x0) / (nb.y1 - nb.y0));
     if (pl && pl.mode === 'top') { key = 'lilita'; font = await getFont(e, key); nb = textBox(font, first); pl = FF.namePlacement(e.src, oid, (nb.x1 - nb.x0) / (nb.y1 - nb.y0)); }
@@ -715,38 +808,70 @@ __CORE__
     const box = { x0: -pl.w / 2, x1: pl.w / 2, y0: base + rb.y0 * k, y1: base + rb.y1 * k, z0: pl.z0, z1: pl.z1 };
     const mesh = TEXT3D.replaceName(font, first, { text: ref, box }, {});
     const r = pl.angle * Math.PI / 180, M = [Math.cos(r), Math.sin(r), 0, -Math.sin(r), Math.cos(r), 0, 0, 0, 1, pl.cx, pl.cy, 0];
-    const colour = pl.mode === 'frame' ? 'same' : 'second';
-    const tp = FF.addNamePart(e.src, oid, { mesh, M, text: first, font: font.getEnglishName('fontFamily') || 'Pacifico', extruder: 1 });
-    e.text = Object.assign(tp, { added: true, refText: ref, mode: pl.mode, colour: 'same', oid });
-    e.textFit = { box, maxWidth: pl.w * (pl.mode === 'frame' ? 1.06 : 1) };
-    e.nameFont = key;
-    if (colour === 'second') nameColour(e, 'second');
-    imgCache.clear(); filesChanged();
+    const objF = objExtruder(e.src, oid);
+    const tp = FF.addNamePart(e.src, oid, { mesh, M, text: first, font: font.getEnglishName('fontFamily') || 'Pacifico', extruder: objF });
+    e.text = Object.assign(tp, { added: true, refText: ref, mode: pl.mode, oid, topZ: pl.mode === 'top' ? pl.z0 + 0.2 : null });
+    e.textFit = { box, maxWidth: pl.w * (pl.mode === 'frame' ? 1.06 : 1), maxHeight: pl.mode === 'frame' ? pl.h * 1.6 : pl.h * 1.12 };
+    e.nameFont = key; e.fontKey = key; e.namesRaw = '';
+    const o = opts(e);
+    if (pl.mode === 'top') { o.colourMode = 'one'; const body = ((e.origFils || e.src.filaments)[objF - 1] || {}).colour || '#DDDDDD'; o.oneColour = FF.lum(body) > 0.5 ? '#1A1A1A' : '#FFFFFF'; }
+    await updateNames(e);
     setStatus(pl.mode === 'frame' ? 'Added a name in the open space. Type the names you want.' : 'Added a name on top. Type the names you want.', 'ok');
     setTimeout(() => { const ta = document.querySelector(`[data-names="${S.entries.indexOf(e)}"]`); if (ta) ta.focus(); }, 50);
   }
-  function nameColour(e, how) {
-    const src = e.src, oid = e.text.oid;
-    const block = src.msObjects.get(oid) || '', objF = +((/key="extruder"\s+value="(\d+)"/.exec(block.split('<part')[0]) || [])[1] || 1);
-    if (how === 'second') {
-      if (!e.addedFil) { const body = (src.filaments[objF - 1] || src.filaments[0] || {}).colour || '#DDDDDD'; src.filaments.push({ colour: FF.lum(body) > 0.5 ? '#1A1A1A' : '#FFFFFF', type: (src.filaments[0] || {}).type || 'PLA', name: '' }); e.addedFil = src.filaments.length; }
-      FF.setNameExtruder(src, oid, e.addedFil);
-    } else {
-      FF.setNameExtruder(src, oid, objF);
-      if (e.addedFil && e.addedFil === src.filaments.length) { src.filaments.pop(); e.addedFil = 0; }
-    }
-    e.text.colour = how;
+  // raised, flush or cut in (names added on top)
+  function applyStyle(e) {
+    const t = e.text, o = opts(e); if (!t || !t.added || t.mode !== 'top') return;
+    const top = t.topZ, b = e.textFit.box;
+    if (o.style === 'flush') { b.z0 = top - 0.6; b.z1 = top; } else if (o.style === 'cut') { b.z0 = top - 0.8; b.z1 = top + 0.4; } else { b.z0 = top - 0.2; b.z1 = top + 1; }
+    FF.setPartMeta(e.src, t.oid, 'name', { subtype: o.style === 'cut' ? 'negative_part' : 'normal_part' });
   }
   function removeName(e) {
-    if (e.text && e.text.added) { if (e.addedFil) nameColour(e, 'same'); FF.removeNamePart(e.src, e.text.oid); }
-    e.text = null; e.textFit = null; e.personal = null; e.copies = 1; imgCache.clear(); filesChanged();
+    if (e.text && e.text.added) FF.removeNamePart(e.src, e.text.oid);
+    if (e.origFils) e.src.filaments = e.origFils.map((f) => Object.assign({}, f));
+    e.text = null; e.textFit = null; e.personal = null; e.copies = 1; e.nameOpts = null; e.namesRaw = null; e.fontKey = null; e.nameFils = []; imgCache.clear(); filesChanged();
   }
   $('files').addEventListener('change', (ev) => {
     const t = ev.target;
     if (t.dataset.addname) { const e = S.entries[+t.dataset.addname]; if (t.checked) addName(e).catch((err) => { setStatus('Couldn’t add a name: ' + (err.message || err), 'err'); refresh(); }); }
-    if (t.dataset.namecol) { const e = S.entries[+t.dataset.namecol]; nameColour(e, t.value); imgCache.clear(); filesChanged(); }
   });
   $('files').addEventListener('click', (ev) => { const t = ev.target.closest('[data-unname]'); if (t) removeName(S.entries[+t.dataset.unname]); });
+  $('files').addEventListener('toggle', (ev) => { const d = ev.target; if (d.dataset && d.dataset.more) S.entries[+d.dataset.more].moreOpen = d.open; if (d.dataset && d.dataset.extras) S.entries[+d.dataset.extras].extrasOpen = d.open; }, true);
+  // name options: sliders and text update as you go, the rest on change
+  let optTimer = null;
+  const onOpt = (ev, live) => {
+    const t = ev.target, key = t.dataset.nopt; if (!key) return;
+    const e = S.entries[+t.dataset.i], o = opts(e);
+    const val = t.type === 'checkbox' ? t.checked : t.type === 'range' || /Size$/.test(key) ? +t.value : t.value;
+    if (o[key] === val) return;
+    o[key] = val;
+    if (t.type === 'range') { const b = t.closest('label').querySelector('b'); if (b) b.textContent = key === 'size' ? val + '%' : nameRangeLabel(val, key === 'turn' ? '°' : ' mm'); }
+    if (key === 'style') applyStyle(e);
+    clearTimeout(optTimer);
+    optTimer = setTimeout(() => updateNames(e), live ? 350 : 0);
+  };
+  $('files').addEventListener('input', (ev) => { if (ev.target.type === 'range' || ev.target.type === 'text') onOpt(ev, true); });
+  $('files').addEventListener('change', (ev) => {
+    if (ev.target.dataset.ncol) { const e = S.entries[+ev.target.dataset.i]; opts(e).colours[ev.target.dataset.ncol] = ev.target.value.toUpperCase(); updateNames(e); return; }
+    if (ev.target.type !== 'range' && ev.target.type !== 'text') onOpt(ev, false);
+  });
+  // a list of names from a file (one per line, or a spreadsheet saved as CSV: name, second line, colour)
+  function namesFromTable(text) {
+    const rows = text.replace(/\r/g, '').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => (l.includes('\t') ? l.split('\t') : l.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)).map((c) => c.replace(/^"|"$/g, '').replace(/""/g, '"').trim()));
+    if (rows.length && /^(names?|first ?name|full ?name)$/i.test(rows[0][0])) rows.shift();
+    return rows.map((r) => r.filter((c, k) => k < 3).join(' | ').replace(/(\s\|\s)+$/, '')).filter((l) => l && !/^\|/.test(l)).join('\n');
+  }
+  $('files').addEventListener('click', async (ev) => {
+    const b = ev.target.closest('[data-loadnames]'); if (!b) return;
+    const e = S.entries[+b.dataset.loadnames];
+    const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.csv,.txt,.tsv,text/csv,text/plain';
+    const f = await new Promise((res) => { inp.onchange = () => res(inp.files[0]); inp.click(); });
+    if (!f) return;
+    const list = namesFromTable(await f.text());
+    e.namesRaw = (e.namesRaw ? e.namesRaw.trim() + '\n' : '') + list;
+    await updateNames(e);
+    setStatus(`Loaded ${list.split('\n').filter(Boolean).length} names from ${f.name}.`, 'ok');
+  });
 
   // everything personalised is ready before building
   const personalReady = () => Promise.all(S.entries.map((e) => e.personal && e.personal.ready).filter(Boolean));
@@ -754,8 +879,10 @@ __CORE__
   $('files').addEventListener('input', (ev) => {
     const t = ev.target; if (!t.dataset.names) return;
     const e = S.entries[+t.dataset.names];
+    if (t.value.includes('\t')) { const pos = t.selectionStart; t.value = t.value.replace(/\t/g, ' | '); try { t.setSelectionRange(pos, pos); } catch (err) {} } // pasted from a spreadsheet
+    e.namesRaw = t.value;
     clearTimeout(namesTimer);
-    namesTimer = setTimeout(() => { const sel = document.querySelector(`[data-font="${t.dataset.names}"]`); setPersonal(e, t.value.split('\n'), sel ? sel.value : NAME_FONTS[0].key); }, 600);
+    namesTimer = setTimeout(() => updateNames(e), 600);
   });
   $('files').addEventListener('change', async (ev) => {
     const t = ev.target; if (!t.dataset.font) return;
@@ -768,15 +895,129 @@ __CORE__
       key = 'user' + (userFonts.length + 1);
       userFonts.push({ key, name: f.name.replace(/\.(ttf|otf)$/i, ''), data: await f.arrayBuffer() });
     }
-    const ta = document.querySelector(`[data-names="${i}"]`);
-    setPersonal(e, (ta ? ta.value : e.text.text).split('\n'), key);
+    e.fontKey = key;
+    updateNames(e);
   });
+
+  // ---------- holes, loops, magnets and text on the back ----------
+  const EXTRA_DEFAULTS = { loop: false, hole: 0, magnet: '', back: '' };
+  const extras = (e) => e.extras || (e.extras = Object.assign({}, EXTRA_DEFAULTS));
+  const circle = (cx, cy, r, n = 40) => Array.from({ length: n }, (_, i) => [cx + r * Math.cos(i / n * 2 * Math.PI), cy + r * Math.sin(i / n * 2 * Math.PI)]);
+  async function applyExtra(e, key) {
+    await loadTextEngine();
+    const src = e.src, oid = src.items[0].oid, x = extras(e), objF = objExtruder(src, oid);
+    FF.removeExtraPart(src, oid, key);
+    const sp = FF.spots(src, oid), z0 = sp.zLo, z1 = sp.zHi;
+    const fail = (msg) => { setStatus(msg, 'err'); return false; };
+    if (key === 'loop' && x.loop) {
+      if (!sp.top) return fail('Couldn’t find the top of the model for a loop.');
+      const R = 4.5, r = 2.3, cy = sp.top.y + R - 1.6;
+      const mesh = TEXT3D.extrude([{ outer: circle(sp.top.x, cy, R), holes: [circle(sp.top.x, cy, r).reverse()] }], z0, z0 + Math.min(z1 - z0, 4));
+      FF.addExtraPart(src, oid, { key, mesh, name: 'Hanging loop', extruder: objF });
+    }
+    if (key === 'hole' && x.hole) {
+      const d = +x.hole, p = sp.highestWith(d / 2 + 2); if (!p) return fail(`There isn’t room for a ${d} mm hole.`);
+      FF.addExtraPart(src, oid, { key, mesh: TEXT3D.extrude([{ outer: circle(p.x, p.y, d / 2), holes: [] }], z0 - 1, z1 + 1), name: 'Hole', subtype: 'negative_part' });
+    }
+    if (key === 'magnet' && x.magnet) {
+      const [d, depth] = x.magnet.split('x').map(Number), p = sp.deepest;
+      if (p.room < d / 2 + 1.2) return fail(`There isn’t room for a ${d} mm magnet.`);
+      if (depth > z1 - z0 - 0.6) return fail(`The model is too thin for a ${depth} mm deep magnet hole.`);
+      FF.addExtraPart(src, oid, { key, mesh: TEXT3D.extrude([{ outer: circle(p.x, p.y, d / 2 + 0.1), holes: [] }], z0 - 0.01, z0 + depth), name: 'Magnet hole', subtype: 'negative_part' });
+    }
+    if (key === 'back' && x.back.trim()) {
+      const font = await getFont(e, 'lilita'), nb = textBox(font, x.back);
+      const pl = FF.namePlacement(src, oid, (nb.x1 - nb.x0) / (nb.y1 - nb.y0), { solidOnly: true });
+      if (!pl) return fail('Couldn’t find room on the back for that text.');
+      const k = 0.7, box = { x0: -pl.w * k / 2, x1: pl.w * k / 2, y0: -pl.h * k / 2, y1: pl.h * k / 2, z0: z0 - 0.01, z1: z0 + 0.6 };
+      const mesh = TEXT3D.nameMesh(font, x.back, { text: x.back, box }, { mirror: true, maxWidth: pl.w * k });
+      const r = pl.angle * Math.PI / 180, M = [Math.cos(r), Math.sin(r), 0, -Math.sin(r), Math.cos(r), 0, 0, 0, 1, pl.cx, pl.cy, 0];
+      FF.addExtraPart(src, oid, { key, mesh, M, name: 'Text on the back', subtype: 'negative_part' });
+    }
+    if (e.text && !e.text.added) e.textFit = null; // the model changed shape
+    imgCache.clear();
+    return true;
+  }
+  $('files').addEventListener('change', async (ev) => {
+    const t = ev.target, key = t.dataset.extra; if (!key) return;
+    const e = S.entries[+t.dataset.i], x = extras(e);
+    x[key] = t.type === 'checkbox' ? t.checked : t.value;
+    const ok = await applyExtra(e, key).catch((err) => { setStatus('Couldn’t add that: ' + (err.message || err), 'err'); return false; });
+    if (ok) setStatus(x[key] ? { loop: 'Added a hanging loop.', hole: 'Added a hole.', magnet: 'Added a magnet hole underneath.', back: 'Added text on the back (cut in, reads the right way from behind).' }[key] : 'Removed.', 'ok');
+    filesChanged();
+  });
+  function extrasPanel(e, i) {
+    const x = extras(e), sel = (key, list, label) => `<select data-extra="${key}" data-i="${i}" aria-label="${label}">${list.map(([v, l]) => `<option value="${v}" ${String(x[key]) === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+    return `<details class="more extras" ${e.extrasOpen ? 'open' : ''} data-extras="${i}"><summary>Loops, holes and the back</summary>
+      <label class="check"><input type="checkbox" data-extra="loop" data-i="${i}" ${x.loop ? 'checked' : ''}> Hanging loop at the top</label>
+      <div class="row">${sel('hole', [[0, 'No hole'], [3, '3 mm hole near the top'], [4, '4 mm hole near the top'], [5, '5 mm hole near the top']], 'Hole')}</div>
+      <div class="row">${sel('magnet', [['', 'No magnet hole'], ['6x2', 'Magnet 6 × 2 mm underneath'], ['8x2', 'Magnet 8 × 2 mm underneath'], ['8x3', 'Magnet 8 × 3 mm underneath'], ['10x3', 'Magnet 10 × 3 mm underneath'], ['12x3', 'Magnet 12 × 3 mm underneath']], 'Magnet hole')}</div>
+      <label class="opt"><span>Text on the back</span><input type="text" data-extra="back" data-i="${i}" value="${esc(x.back)}" placeholder="For example Love Nan x"></label>
+      <p class="note">Holes and back text are cut out when the plate is opened in Flash Studio or Bambu Studio. Magnet holes are just over size so the magnet pushes in.</p>
+      <button class="btn small" data-fav="${i}">Save as a favourite</button>
+    </details>`;
+  }
+
+  // ---------- favourites: a model and how it was set up, ready for new names ----------
+  const Favs = {
+    async tx(mode, fn) { const db = await Recent.db(); return new Promise((res, rej) => { const t = db.transaction('favs', mode); const st = t.objectStore('favs'); const out = fn(st); t.oncomplete = () => res(out && out.result); t.onerror = () => rej(t.error); }); },
+    async all() { try { return ((await this.tx('readonly', (st) => st.getAll())) || []).sort((a, b) => a.title.localeCompare(b.title)); } catch (e) { return []; } },
+    async save(r) { await this.tx('readwrite', (st) => st.put(r)); },
+    async get(id) { try { return await this.tx('readonly', (st) => st.get(id)); } catch (e) { return null; } },
+    async del(id) { try { await this.tx('readwrite', (st) => st.delete(id)); } catch (e) {} },
+  };
+  async function renderFavs() {
+    const list = await Favs.all(), box = $('favs'); if (!box) return;
+    if (!list.length) { box.hidden = true; return; }
+    box.hidden = false;
+    box.innerHTML = `<div class="recent"><label class="f">Favourites</label>` + list.map((r) => `<div class="rrow">
+      <div class="thumb" style="${r.thumb ? `background-image:url(${r.thumb})` : ''}"></div>
+      <div><div class="t">${esc(r.title)}</div><div class="m">${esc(r.summary || r.name)}</div></div>
+      <div style="display:flex;gap:4px"><button class="btn small" data-fuse="${esc(r.id)}">Use</button><button class="x" data-fdel="${esc(r.id)}" aria-label="Delete favourite">×</button></div></div>`).join('') + '</div>';
+  }
+  $('files').addEventListener('click', async (ev) => {
+    const b = ev.target.closest('[data-fav]'); if (!b) return;
+    const e = S.entries[+b.dataset.fav]; if (!e.fileData) return setStatus('This model can’t be saved as a favourite.', 'err');
+    const title = prompt('Name this favourite', e.src.title); if (!title) return;
+    const o = e.nameOpts, x = extras(e);
+    const summary = [e.text && e.text.added ? 'adds a name' : '', o && o.line2 ? 'second line' : '', o && o.symbol !== 'none' ? o.symbol : '', o && o.backing ? 'backing' : '', x.loop ? 'loop' : '', x.hole ? 'hole' : '', x.magnet ? 'magnet' : '', x.back ? 'back text' : ''].filter(Boolean).join(', ');
+    await Favs.save({ id: 'fav' + Date.now(), title, name: e.src.fileName, data: e.fileData, thumb: e.src.thumbs[e.src.plateIds[0]] || '', summary: summary || 'saved settings',
+      settings: { scale: e.scale, added: !!(e.text && e.text.added), nameOpts: e.nameOpts || null, fontKey: e.fontKey || null, extras: x } });
+    renderFavs(); setStatus(`Saved “${title}” in Favourites.`, 'ok');
+  });
+  async function useFav(id) {
+    const r = await Favs.get(id); if (!r) return;
+    const n = S.entries.length;
+    await addFile(r.data, r.name, false);
+    const e = S.entries[n]; if (!e) return;
+    const st = r.settings || {};
+    e.scale = st.scale || 100;
+    e.extras = Object.assign({}, EXTRA_DEFAULTS, st.extras || {});
+    for (const k of ['loop', 'hole', 'magnet', 'back']) if (e.extras[k]) await applyExtra(e, k);
+    if (st.added) await addName(e);
+    if (e.text) { if (st.nameOpts) e.nameOpts = JSON.parse(JSON.stringify(st.nameOpts)); if (st.fontKey) e.fontKey = st.fontKey; applyStyle(e); await updateNames(e); }
+    filesChanged();
+    setStatus(`Added “${r.title}”. Type the names you want.`, 'ok');
+    setTimeout(() => { const ta = document.querySelector(`[data-names="${n}"]`); if (ta) ta.focus(); }, 50);
+  }
+  document.addEventListener('click', async (ev) => {
+    const b = ev.target.closest('[data-fuse],[data-fdel]'); if (!b || !b.closest('#favs')) return;
+    if (b.dataset.fdel) { if (confirm('Delete this favourite?')) { await Favs.del(b.dataset.fdel); renderFavs(); } return; }
+    useFav(b.dataset.fuse);
+  });
+  renderFavs();
 
   function renderFiles() {
     if (!S.entries.length) { $('files').innerHTML = ''; return; }
-    const act = document.activeElement, keep = act && act.dataset && act.dataset.names ? { i: act.dataset.names, a: act.selectionStart, b: act.selectionEnd, v: act.value } : null;
+    const act = document.activeElement, inFiles = act && $('files').contains(act);
+    if (inFiles && act.type === 'range') { act.addEventListener('change', () => renderFiles(), { once: true }); return; }
+    let keep = null;
+    if (inFiles && (act.tagName === 'TEXTAREA' || act.type === 'text')) {
+      const d = act.dataset, sel = d.names ? `[data-names="${d.names}"]` : d.nopt ? `[data-nopt="${d.nopt}"][data-i="${d.i}"]` : d.extra ? `[data-extra="${d.extra}"][data-i="${d.i}"]` : null;
+      if (sel) keep = { sel, a: act.selectionStart, b: act.selectionEnd, v: d.extra ? act.value : null }; // names and name options are saved as you type
+    }
     renderFilesNow();
-    if (keep) { const ta = document.querySelector(`[data-names="${keep.i}"]`); if (ta) { ta.value = keep.v; ta.focus(); try { ta.setSelectionRange(keep.a, keep.b); } catch (err) {} } }
+    if (keep) { const ta = document.querySelector(keep.sel); if (ta) { if (keep.v != null) ta.value = keep.v; ta.focus(); try { ta.setSelectionRange(keep.a, keep.b); } catch (err) {} } }
   }
   function renderFilesNow() {
     $('files').innerHTML = S.entries.map((e, i) => {
@@ -797,6 +1038,7 @@ __CORE__
             <span class="sizes"><span class="m">Size</span><select data-scale="${i}" aria-label="Size">${[50, 60, 70, 75, 80, 90, 100, 110, 120, 125, 150, 175, 200].map((v) => `<option value="${v}" ${+e.scale === v ? 'selected' : ''}>${v}%</option>`).join('')}</select></span>
             ${e.personal ? '' : `<button class="btn small" data-fill="${i}">Fill plate</button>`}</div>
           ${e.text ? personalPanel(e, i) : `<label class="addname"><input type="checkbox" data-addname="${i}"> Add a name</label>`}
+          ${extrasPanel(e, i)}
         </div></div>`;
     }).join('');
   }
@@ -827,7 +1069,8 @@ __CORE__
     const rows = [];
     S.entries.forEach((e) => {
       const oids = [...new Set(FF.selectedItems(e).map((i) => i.oid))];
-      for (const f of FF.usedFilaments(e.src, oids)) {
+      const used = new Set(FF.usedFilaments(e.src, oids)); for (const f of (e.personal && e.nameFils) || []) used.add(f);
+      for (const f of [...used].sort((a, b) => a - b)) {
         const fil = e.src.filaments[f - 1] || { colour: '#DDDDDD', type: 'PLA', name: '' };
         rows.push({ key: e.id + '|' + f, entry: e, f, colour: fil.colour, type: fil.type, name: fil.name });
       }
@@ -1031,7 +1274,7 @@ __CORE__
   function partImage(pl, sc, dpr, colourOf, sig) {
     const e = S.entries[pl.ei], src = e.src, oid = pl.it.oid, T = pl.T, r = pl.rect;
     const pe = e.personal, copyName = pe && pe.geomFor && oid === pe.oid && pl.key ? pe.names[+String(pl.key).split('|')[2] || 0] : '';
-    const key = [e.id, oid, T.slice(0, 9).map((v) => v.toFixed(4)).join(','), sc.toFixed(4), dpr, sig, copyName, pe ? pe.fontKey : ''].join('|');
+    const key = [e.id, oid, T.slice(0, 9).map((v) => v.toFixed(4)).join(','), sc.toFixed(4), dpr, sig, copyName, pe ? pe.fontKey + pe.ver : '', e.extraVer || 0].join('|');
     if (imgCache.has(key)) return imgCache.get(key);
     if (imgCache.size > 300) imgCache.clear();
     const k = sc * dpr, w = Math.ceil(r.w * k) + 2, h = Math.ceil(r.h * k) + 2;
@@ -1041,26 +1284,33 @@ __CORE__
     const info = FF.partInfo(src, oid);
     const zs = [], cols = [], nzs = [], pts = [];
     let zmin = Infinity, zmax = -Infinity;
-    for (const l of FF.solidLeaves(src, oid)) {
-      let W = FF.mul(l.M, T), v = FF.vertsOf(src, l), { idx, paint } = FF.trisOf(src, l);
-      if (copyName && l.id === pe.partId) { const g = pe.geomFor(copyName); if (g) { v = g.v; idx = g.idx; paint = new Uint8Array(idx.length / 3); } }
+    const negs = [];
+    for (const l of FF.leavesOf(src, oid)) {
+      const sub = (info.get(l.id) || {}).subtype || 'normal_part';
+      if (sub !== 'normal_part' && sub !== 'negative_part') continue;
+      let W = FF.mul(l.M, T), v = FF.vertsOf(src, l), { idx, paint } = FF.trisOf(src, l), ownF = null;
+      if (copyName && l.id === pe.partId) { const g = pe.geomFor(copyName); if (g) { v = g.v; idx = g.idx; paint = g.paint; } ownF = pe.extFor ? pe.extFor(copyName) : null; }
+      const neg = sub === 'negative_part'; // holes and cut-in text: drawn dark, on top
       const n = v.length / 3, P = new Float32Array(n * 3);
       for (let i = 0; i < n; i++) {
         const x = v[i * 3], y = v[i * 3 + 1], z = v[i * 3 + 2];
         P[i * 3] = x * W[0] + y * W[3] + z * W[6] + W[9]; P[i * 3 + 1] = x * W[1] + y * W[4] + z * W[7] + W[10]; P[i * 3 + 2] = x * W[2] + y * W[5] + z * W[8] + W[11];
       }
-      const p = info.get(l.id), baseF = (p && p.extruder) || objF;
+      const p = info.get(l.id), baseF = ownF || (p && p.extruder) || objF;
       for (let t = 0; t < idx.length / 3; t++) {
         const ia = idx[t * 3] * 3, ib = idx[t * 3 + 1] * 3, ic = idx[t * 3 + 2] * 3;
         const ux = P[ib] - P[ia], uy = P[ib + 1] - P[ia + 1], uz = P[ib + 2] - P[ia + 2], vx = P[ic] - P[ia], vy = P[ic + 1] - P[ia + 1], vz = P[ic + 2] - P[ia + 2];
         const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, len = Math.hypot(nx, ny, nz);
         if (Math.abs(nz) * k * k < 0.04 || !len) continue; // walls seen edge-on add nothing from above
+        if (neg) { if (nz > 0) negs.push([Math.max(P[ia + 2], P[ib + 2], P[ic + 2]), P[ia], P[ia + 1], P[ib], P[ib + 1], P[ic], P[ic + 1]]); continue; }
         const zc = (P[ia + 2] + P[ib + 2] + P[ic + 2]) / 3;
         zs.push(zc); nzs.push(Math.abs(nz) / len); cols.push(colourOf(paint[t] || baseF));
         pts.push(P[ia], P[ia + 1], P[ib], P[ib + 1], P[ic], P[ic + 1]);
         if (zc < zmin) zmin = zc; if (zc > zmax) zmax = zc;
       }
     }
+    // holes and cut-in text that come through the top, drawn dark over the rest (ones underneath can't be seen)
+    for (const [top, ...q] of negs) if (top >= zmax - 0.3) { zs.push(1e6); nzs.push(1); cols.push('#3A3A3A'); pts.push(...q); }
     if (!zs.length) { imgCache.set(key, null); return null; }
     const order = Array.from(zs.keys()).sort((p, q) => zs[p] - zs[q]);
     const c = document.createElement('canvas'); c.width = w; c.height = h;
@@ -1071,7 +1321,7 @@ __CORE__
     const flush = () => { if (count) { x.fillStyle = style; x.strokeStyle = style; x.fill(); if (thin) x.stroke(); count = 0; } };
     const thin = order.length < 60000; // a hairline stroke hides seams; skip it on very dense meshes
     for (const i of order) {
-      const lit = 0.5 + 0.42 * nzs[i] + 0.16 * (zs[i] - zmin) / span; // flatter and higher = brighter
+      const lit = 0.5 + 0.42 * nzs[i] + 0.16 * Math.min(1, (zs[i] - zmin) / span); // flatter and higher = brighter
       const st = shade(cols[i], Math.round(lit * 20) / 20);
       if (st !== style || count >= 200) { flush(); style = st; x.beginPath(); }
       const o = i * 6;
@@ -1288,8 +1538,9 @@ __CORE__
       for (const l of FF.solidLeaves(src, pl.it.oid)) {
         const W = FF.mul(l.M, pl.T); let v = FF.vertsOf(src, l), t = FF.trisOf(src, l);
         const pe = e.personal, nm = pe && pe.geomFor && pl.it.oid === pe.oid && l.id === pe.partId && pe.names[+String(pl.key).split('|')[2] || 0];
-        if (nm) { const g = pe.geomFor(nm); if (g) { v = g.v; t = { idx: g.idx, hex: new Map() }; } }
-        const pi = info.get(l.id), f = (pi && pi.extruder) || objF;
+        let own = null;
+        if (nm) { const g = pe.geomFor(nm); if (g) { v = g.v; t = { idx: g.idx, hex: g.hex }; } own = pe.extFor ? pe.extFor(nm) : null; }
+        const pi = info.get(l.id), f = own || (pi && pi.extruder) || objF;
         if (total) splits.push(total);
         tools.push(A.slotOf(pl.ei, f) - 1);
         for (const [ti, h] of t.hex) { facets.push(total + ti); hex.push(FF.walkPaint(h, (st) => (st > 0 ? A.slotOf(pl.ei, st) : 0))); }

@@ -37,6 +37,7 @@ jobs:
           NOTEXT=1 node tests/web/ui_names.js tests/fixtures/name-tag-notext.3mf
           node tests/web/ui_scad.js
           node tests/web/ui_addname.js
+          JSZIP=$PWD/desktop/node_modules/jszip node tests/web/ui_options.js
       - name: Desktop app tests
         env: { ELECTRON: desktop/node_modules/electron/dist/electron }
         run: |

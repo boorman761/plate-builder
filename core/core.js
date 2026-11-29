@@ -675,7 +675,8 @@ const FF = (() => {
         rec.newId = nid();
         mainObjs.push(`  <object id="${rec.newId}" p:UUID="${uuid()}" type="model">\n   <components>\n${comps.join('\n')}\n   </components>\n  </object>`);
         const pe = e.personal, copy = pl.key ? +String(pl.key).split('|')[2] || 0 : 0;
-        const named = pe && oid === pe.oid && pe.names[copy] ? { partId: pe.partId, text: pe.names[copy], font: pe.fontName } : null;
+        const raw = pe && oid === pe.oid ? pe.names[copy] : '';
+        const named = raw ? { partId: pe.partId, text: pe.textFor ? pe.textFor(raw) : raw, font: pe.fontName, extruder: pe.extFor ? pe.extFor(raw) : null } : null;
         msObjs.push(cleanObjectSettings(modelSettingsObject(src, oid, rec.newId, leaves, (l) => subIdMap.get(key + '|' + l.path + '|' + l.id), map, pl.ei, named), targetProcess));
         objKey.set(key, rec);
       }
@@ -753,6 +754,7 @@ ${objs.join('\n')}
       body = body.replace(/(<text_info\b[^>]*?\btext=")[^"]*(")/, (mm, p, q) => p + esc(named.text) + q);
       if (named.font) body = body.replace(/(<text_info\b[^>]*?\bfont_name=")[^"]*(")/, (mm, p, q) => p + esc(named.font) + q);
       body = body.replace(/\s*<mesh_stat\b[^>]*\/>/, '');
+      if (named.extruder) body = /<metadata\s+key="extruder"/.test(body) ? body.replace(/(<metadata\s+key="extruder"\s+value=")\d+(")/, `$1${named.extruder}$2`) : body.replace(/(<metadata\s+key="name"[^>]*\/>)/, `$1\n      <metadata key="extruder" value="${named.extruder}"/>`);
       return a + body + z;
     });
     if (block) { const nm = named ? ` (${named.text})` : ''; if (nm) block = block.replace(/(<object\s+id="\d+"[^>]*>\s*<metadata\s+key="name"\s+value=")([^"]*)(")/, (m, p, v, q) => p + v + esc(nm) + q); }
@@ -939,7 +941,9 @@ ${parts.map((p, i) => `    <part id="${i + 1}" subtype="normal_part">
   // ---------- adding a name to a model that has none ----------
   // Looks at the object from above and finds where a name fits best: inside the biggest opening of an open frame
   // (a bauble outline, say), sized to touch the frame, or else on the flat top. aspect = name width / height.
-  function namePlacement(src, oid, aspect) {
+  // The object seen from above, on a grid: which cells are solid and how high the top is there.
+  function topView(src, oid) {
+    src.topCache = src.topCache || new Map(); if (src.topCache.has(oid)) return src.topCache.get(oid);
     const leaves = solidLeaves(src, oid);
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, zLo = Infinity, zHi = -Infinity;
     const world = leaves.map((l) => { const v = vertsOf(src, l), M = l.M, P = new Float64Array(v.length);
@@ -962,6 +966,10 @@ ${parts.map((p, i) => `    <part id="${i + 1}" subtype="normal_part">
           if (w1 >= -0.02 && w2 >= -0.02 && w3 >= -0.02) { const k = y * W + x; solid[k] = 1; if (zt > top[k]) top[k] = zt; }
         }
     }
+    const tv = { solid, top, W, H, res, x0, y0, zLo, zHi, gx, gy }; src.topCache.set(oid, tv); return tv;
+  }
+  function namePlacement(src, oid, aspect, opts = {}) {
+    const { solid, top, W, H, res, x0, y0, zLo, zHi, gx, gy } = topView(src, oid);
     // openings: empty cells that can't be reached from the edge
     const lab = new Int32Array(W * H), stack = []; let n = 1; const sizes = [0];
     const flood = (s, id) => { stack.push(s); lab[s] = id; let c = 0; while (stack.length) { const k = stack.pop(); c++; const x = k % W, y = (k / W) | 0;
@@ -970,9 +978,10 @@ ${parts.map((p, i) => `    <part id="${i + 1}" subtype="normal_part">
     for (let k = 0; k < W * H; k++) if (!solid[k] && !lab[k]) { sizes.push(flood(k, ++n - 1)); }
     let solidCount = 0; for (let k = 0; k < W * H; k++) solidCount += solid[k];
     let best = 0; for (let i = 1; i < sizes.length; i++) if (sizes[i] > (sizes[best] || 0)) best = i;
-    const hole = best && sizes[best] > 0.12 * (solidCount + sizes[best]);
+    const hole = !opts.solidOnly && best && sizes[best] > 0.12 * (solidCount + sizes[best]);
     let region;
     if (hole) region = (k) => lab[k] === best;
+    else if (opts.solidOnly) region = (k) => solid[k];
     else { let tmax = -Infinity; for (let k = 0; k < W * H; k++) if (top[k] > tmax) tmax = top[k]; region = (k) => solid[k] && top[k] > tmax - 0.3; }
     const cells = []; for (let k = 0; k < W * H; k++) if (region(k)) cells.push((k % W) + 0.5, ((k / W) | 0) + 0.5);
     // the biggest name-shaped rectangle in that region, at the best angle
@@ -1018,49 +1027,83 @@ ${parts.map((p, i) => `    <part id="${i + 1}" subtype="normal_part">
     }
     return { mode: hole ? 'frame' : 'top', angle: fit.deg, cx: fit.cx, cy: fit.cy, w: fit.w, h: fit.h, drop, z0: hole ? zLo : tmax - 0.2, z1: hole ? zHi : tmax + 1 };
   }
-  // Adds a Bambu-style text part (editable in Bambu Studio) to object oid. mesh is in the part's own coordinates
-  // (x across, y up, z depth); M places it in the object.
-  function addNamePart(src, oid, { mesh, M, text, font, extruder }) {
+  // Where a hanging loop, a hole or a magnet can go: works out how far each solid cell is from the edge.
+  function spots(src, oid) {
+    const { solid, W, H, res, x0, y0, zLo, zHi } = topView(src, oid);
+    const D = new Float32Array(W * H);
+    for (let k = 0; k < W * H; k++) D[k] = solid[k] ? 1e9 : 0;
+    const pass = (ks, dirs) => { for (const k of ks) { if (!D[k]) continue; const x = k % W, y = (k / W) | 0; for (const [dx, dy, c] of dirs) { const X = x + dx, Y = y + dy; const v = X < 0 || Y < 0 || X >= W || Y >= H ? c : D[Y * W + X] + c; if (v < D[k]) D[k] = v; } } };
+    const idx = Array.from({ length: W * H }, (_, i) => i);
+    pass(idx, [[-1, 0, 1], [0, -1, 1], [-1, -1, 1.414], [1, -1, 1.414]]);
+    pass(idx.reverse(), [[1, 0, 1], [0, 1, 1], [1, 1, 1.414], [-1, 1, 1.414]]);
+    const at = (k) => ({ x: (k % W + 0.5 - 1) * res + x0, y: (((k / W) | 0) + 0.5 - 1) * res + y0, room: D[k] * res });
+    let deep = 0; for (let k = 0; k < W * H; k++) if (D[k] > D[deep]) deep = k;
+    // the highest solid cell near the middle: where a hanging loop goes
+    let topK = -1; const midX = W / 2;
+    for (let y = H - 1; y >= 0 && topK < 0; y--) { let bestX = -1; for (let x = 0; x < W; x++) if (solid[y * W + x] && (bestX < 0 || Math.abs(x - midX) < Math.abs(bestX - midX))) bestX = x; if (bestX >= 0) topK = y * W + bestX; }
+    const highestWith = (room) => { let best = -1; for (let k = 0; k < W * H; k++) if (D[k] * res >= room) { const y = (k / W) | 0; if (best < 0 || y > ((best / W) | 0) || (y === ((best / W) | 0) && Math.abs(k % W - midX) < Math.abs(best % W - midX))) best = k; } return best < 0 ? null : at(best); };
+    return { deepest: at(deep), top: topK >= 0 ? at(topK) : null, highestWith, zLo, zHi };
+  }
+  // Extra parts Plate Builder adds to a model: a name, a hanging loop, a hole, a magnet hole, text on the back.
+  // Each has its own part id (EXTRA[key] + oid) and lives in 3D/Objects/plate_builder_extra.model.
+  const EXTRA = { name: 9000, loop: 9100, hole: 9200, magnet: 9300, back: 9400 }, EXTRA_PATH = '3D/Objects/plate_builder_extra.model';
+  const extraId = (key, oid) => EXTRA[key] + oid;
+  function addExtraPart(src, oid, { key, mesh, M, name, extruder, subtype = 'normal_part', textInfo }) {
     const main = src.models.get(src.mainPath), o = main && main.objects.get(oid); if (!o) throw new Error('can’t find the model');
     src.nameUndo = src.nameUndo || new Map();
     if (!src.nameUndo.has(oid)) src.nameUndo.set(oid, { o: { inner: o.inner, comps: o.comps.slice(), hasMesh: o.hasMesh }, block: src.msObjects.get(oid) });
-    else removeNamePart(src, oid, true);
+    removeExtraPart(src, oid, key);
     const leavesBefore = leavesOf(src, oid);
     if (o.hasMesh) { // a plain mesh (STL): move it into its own part first
       const id = 8000 + oid; main.objects.set(id, { id, a: { id: String(id), name: o.a.name || src.title }, inner: o.inner, comps: [], hasMesh: true });
       const vk = src.mainPath + '|' + oid; if (src.vertCache.has(vk)) src.vertCache.set(src.mainPath + '|' + id, src.vertCache.get(vk));
       o.comps = [{ path: src.mainPath, objectid: id, T: I.slice() }]; o.inner = ''; o.hasMesh = false;
     }
-    const path = '3D/Objects/plate_builder_name.model', id = 9000 + oid;
-    if (!src.models.has(path)) src.models.set(path, { objects: new Map() });
-    src.models.get(path).objects.set(id, { id, a: { id: String(id), name: 'Name' }, inner: meshOf(mesh), comps: [], hasMesh: true });
-    o.comps.push({ path, objectid: id, T: M });
+    const id = extraId(key, oid);
+    if (!src.models.has(EXTRA_PATH)) src.models.set(EXTRA_PATH, { objects: new Map() });
+    src.models.get(EXTRA_PATH).objects.set(id, { id, a: { id: String(id), name }, inner: meshOf(mesh), comps: [], hasMesh: true });
+    o.comps.push({ path: EXTRA_PATH, objectid: id, T: M || I.slice() });
     clearCaches(src);
     let block = src.msObjects.get(oid);
     if (!block) { // no settings yet: list the parts that are there
       const parts = leavesBefore.map((l, i) => `    <part id="${o.comps[i] ? o.comps[i].objectid : l.id}" subtype="normal_part">\n      <metadata key="name" value="${esc(l.obj.a.name || src.title)}"/>\n      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>\n    </part>`);
       block = `<object id="${oid}">\n    <metadata key="name" value="${esc(src.title)}"/>\n    <metadata key="extruder" value="1"/>\n${parts.join('\n')}\n  </object>`;
     }
-    const part = `    <part id="${id}" subtype="normal_part">\n      <metadata key="name" value="${esc(text)}"/>\n      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>\n      <metadata key="extruder" value="${extruder}"/>\n      <text_info text="${esc(text)}" font_name="${esc(font)}" font_size="10" thickness="1" bold="0" italic="0" surface_type="0"/>\n    </part>`;
+    const ti = textInfo ? `\n      <text_info text="${esc(textInfo.text)}" font_name="${esc(textInfo.font)}" font_size="10" thickness="1" bold="0" italic="0" surface_type="0"/>` : '';
+    const part = `    <part id="${id}" subtype="${subtype}">\n      <metadata key="name" value="${esc(name)}"/>\n      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>\n      <metadata key="extruder" value="${extruder || 0}"/>${ti}\n    </part>`;
     src.msObjects.set(oid, block.replace(/\s*<\/object>\s*$/, '\n' + part + '\n  </object>'));
-    src.partCache && src.partCache.delete(oid);
-    return textParts(src).find((t) => t.oid === oid && t.partId === id);
+    clearCaches(src);
+    return id;
   }
-  function removeNamePart(src, oid, keepUndo) {
-    const u = src.nameUndo && src.nameUndo.get(oid); if (!u) return;
-    const o = src.models.get(src.mainPath).objects.get(oid); Object.assign(o, { inner: u.o.inner, comps: u.o.comps.slice(), hasMesh: u.o.hasMesh });
-    if (u.block) src.msObjects.set(oid, u.block); else src.msObjects.delete(oid);
-    if (!keepUndo) src.nameUndo.delete(oid);
+  function removeExtraPart(src, oid, key) {
+    const id = extraId(key, oid), o = src.models.get(src.mainPath).objects.get(oid);
+    if (!o || !o.comps.some((c) => c.path === EXTRA_PATH && c.objectid === id)) return;
+    o.comps = o.comps.filter((c) => !(c.path === EXTRA_PATH && c.objectid === id));
+    const block = src.msObjects.get(oid);
+    if (block) src.msObjects.set(oid, block.replace(new RegExp(`\\s*<part id="${id}"[\\s\\S]*?<\\/part>`), ''));
+    src.models.get(EXTRA_PATH).objects.delete(id);
     clearCaches(src);
   }
-  function setNameExtruder(src, oid, extruder) {
-    const block = src.msObjects.get(oid); if (!block) return;
-    src.msObjects.set(oid, block.replace(new RegExp(`(<part id="${9000 + oid}"[\\s\\S]*?<metadata key="extruder" value=")\\d+(")`), `$1${extruder}$2`));
+  const hasExtraPart = (src, oid, key) => { const o = src.models.get(src.mainPath).objects.get(oid); return !!o && o.comps.some((c) => c.path === EXTRA_PATH && c.objectid === extraId(key, oid)); };
+  function setPartMeta(src, oid, key, { extruder, subtype }) {
+    const id = extraId(key, oid), block = src.msObjects.get(oid); if (!block) return;
+    src.msObjects.set(oid, block.replace(new RegExp(`<part id="${id}"[\\s\\S]*?<\\/part>`), (p) => {
+      if (subtype) p = p.replace(/subtype="[^"]*"/, `subtype="${subtype}"`);
+      if (extruder != null) p = p.replace(/(<metadata key="extruder" value=")\d+(")/, `$1${extruder}$2`);
+      return p;
+    }));
     src.partCache && src.partCache.delete(oid);
   }
+  // a name part: text_info keeps it editable in Bambu Studio
+  function addNamePart(src, oid, { mesh, M, text, font, extruder }) {
+    addExtraPart(src, oid, { key: 'name', mesh, M, name: text, extruder, textInfo: { text, font } });
+    return textParts(src).find((t) => t.oid === oid && t.partId === extraId('name', oid));
+  }
+  function removeNamePart(src, oid) { removeExtraPart(src, oid, 'name'); }
+  function setNameExtruder(src, oid, extruder) { setPartMeta(src, oid, 'name', { extruder }); }
   function clearCaches(src) {
-    src.leafCache.clear(); src.partCache && src.partCache.clear(); src.bbCache && src.bbCache.clear();
-    for (const c of [src.vertCache, src.triCache, src.statCache]) if (c) for (const k of [...c.keys()]) if (k.startsWith('3D/Objects/plate_builder_name.model|')) c.delete(k);
+    src.leafCache.clear(); src.partCache && src.partCache.clear(); src.bbCache && src.bbCache.clear(); src.topCache && src.topCache.clear();
+    for (const c of [src.vertCache, src.triCache, src.statCache]) if (c) for (const k of [...c.keys()]) if (k.startsWith(EXTRA_PATH + '|')) c.delete(k);
   }
   function meshOf(m) {
     const v = [], t = [];
@@ -1069,6 +1112,6 @@ ${parts.map((p, i) => `    <part id="${i + 1}" subtype="normal_part">
     return `<mesh><vertices>${v.join('')}</vertices><triangles>${t.join('')}</triangles></mesh>`;
   }
 
-  return { projectFromMeshes, paintHex, textParts, textFit, fromTextAxes, namePlacement, addNamePart, removeNamePart, setNameExtruder, readAny, readStl, buildProject, buildKeepProject, mul, vertsOf, trisOf, partInfo, solidLeaves, estimate, readSource, usedFilaments, selectedItems, layout, build, matchFilament, preset, normColour, lum, walkPaint, bboxOf };
+  return { projectFromMeshes, paintHex, textParts, textFit, fromTextAxes, namePlacement, spots, addNamePart, removeNamePart, setNameExtruder, addExtraPart, removeExtraPart, hasExtraPart, setPartMeta, extraId, leavesOf, readAny, readStl, buildProject, buildKeepProject, mul, vertsOf, trisOf, partInfo, solidLeaves, estimate, readSource, usedFilaments, selectedItems, layout, build, matchFilament, preset, normColour, lum, walkPaint, bboxOf };
 })();
 if (typeof module !== 'undefined') module.exports = FF;
