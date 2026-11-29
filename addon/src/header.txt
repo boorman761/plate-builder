@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Send to Plate Builder
 // @description  Adds a "Send to Plate Builder" button on 3D model sites (MakerWorld, Printables, Thingiverse and others), and lets Plate Builder send sliced prints to a Flashforge printer on your Wi-Fi.
-// @version      2.1.0
+// @version      2.2.0
 // @match        https://magnificent-salamander-d85b41.netlify.app/*
 // @match        https://makerworld.com/*
 // @match        https://*.makerworld.com/*

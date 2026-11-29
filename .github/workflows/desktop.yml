@@ -34,6 +34,7 @@ jobs:
           node tests/web/ui_makerworld.js
           node tests/web/ui_slice.js "Creator 5 Pro"
           node tests/web/ui_names.js
+          node tests/web/ui_scad.js
       - name: Desktop app tests
         env: { ELECTRON: desktop/node_modules/electron/dist/electron }
         run: |

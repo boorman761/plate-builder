@@ -780,6 +780,70 @@ ${objs.join('\n')}
   }
 
 
+  // ---------- making a project from meshes ----------
+  // A Bambu-style 3MF from plain meshes, so made-up models (OpenSCAD, photos, text) go through the normal path.
+  // parts: [{ name, verts (x,y,z...), tris (a,b,c...), ext (1-based filament), paint?: per-triangle filament (0 = part's own) }]
+  // filaments: ['#RRGGBB', ...]
+  function paintHex(st) { return st < 3 ? (st << 2).toString(16).toUpperCase() : st <= 17 ? (st - 3).toString(16).toUpperCase() + 'C' : (st - 18).toString(16).toUpperCase() + 'FC'; }
+  async function projectFromMeshes({ title, filaments, parts, designer }) {
+    const fx = (v) => +(+v).toFixed(4);
+    // sit on the bed, centred
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of parts) for (let i = 0; i < p.verts.length; i += 3) { x0 = Math.min(x0, p.verts[i]); x1 = Math.max(x1, p.verts[i]); y0 = Math.min(y0, p.verts[i + 1]); y1 = Math.max(y1, p.verts[i + 1]); z0 = Math.min(z0, p.verts[i + 2]); }
+    const dx = -(x0 + x1) / 2, dy = -(y0 + y1) / 2, dz = -z0;
+    const objs = parts.map((p, i) => {
+      const v = new Array(p.verts.length / 3), t = new Array(p.tris.length / 3);
+      for (let k = 0, j = 0; k < p.verts.length; k += 3, j++) v[j] = `     <vertex x="${fx(p.verts[k] + dx)}" y="${fx(p.verts[k + 1] + dy)}" z="${fx(p.verts[k + 2] + dz)}"/>`;
+      for (let k = 0, j = 0; k < p.tris.length; k += 3, j++) {
+        const st = p.paint ? p.paint[j] : 0;
+        t[j] = `     <triangle v1="${p.tris[k]}" v2="${p.tris[k + 1]}" v3="${p.tris[k + 2]}"${st ? ` paint_color="${paintHex(st)}"` : ''}/>`;
+      }
+      return `  <object id="${i + 1}" type="model">\n   <mesh>\n    <vertices>\n${v.join('\n')}\n    </vertices>\n    <triangles>\n${t.join('\n')}\n    </triangles>\n   </mesh>\n  </object>`;
+    });
+    const top = parts.length + 1;
+    const model = `<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">
+ <metadata name="Application">BambuStudio-02.03.00.70</metadata>
+ <metadata name="Title">${esc(title || 'Model')}</metadata>
+ <metadata name="Designer">${esc(designer || 'Plate Builder')}</metadata>
+ <resources>
+${objs.join('\n')}
+  <object id="${top}" type="model">
+   <components>
+${parts.map((p, i) => `    <component objectid="${i + 1}" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>`).join('\n')}
+   </components>
+  </object>
+ </resources>
+ <build>
+  <item objectid="${top}" transform="1 0 0 0 1 0 0 0 1 128 128 0" printable="1"/>
+ </build>
+</model>`;
+    const settings = `<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="${top}">
+    <metadata key="name" value="${esc(title || 'Model')}"/>
+    <metadata key="extruder" value="${parts[0] ? parts[0].ext : 1}"/>
+${parts.map((p, i) => `    <part id="${i + 1}" subtype="normal_part">
+      <metadata key="name" value="${esc(p.name || 'part ' + (i + 1))}"/>
+      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>
+      <metadata key="extruder" value="${p.ext || 1}"/>
+    </part>`).join('\n')}
+  </object>
+  <plate>
+    <metadata key="plater_id" value="1"/>
+    <model_instance><metadata key="object_id" value="${top}"/><metadata key="instance_id" value="0"/></model_instance>
+  </plate>
+</config>`;
+    const n = Math.max(1, filaments.length);
+    const project = { filament_colour: filaments.length ? filaments : ['#FFFFFF'], filament_type: Array(n).fill('PLA'), filament_settings_id: Array(n).fill('Generic PLA'),
+      printer_model: 'Bambu Lab P1S', printer_settings_id: 'Bambu Lab P1S 0.4 nozzle', nozzle_diameter: ['0.4'], layer_height: '0.2', print_settings_id: '0.20mm Standard @BBL X1C' };
+    const z = new JSZip();
+    z.file('3D/3dmodel.model', model); z.file('Metadata/model_settings.config', settings); z.file('Metadata/project_settings.config', JSON.stringify(project, null, 2));
+    z.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>');
+    z.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>');
+    return z.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' });
+  }
+
   // ---------- personalised names ----------
   // Bambu Studio's text tool keeps editable text as its own part, with a <text_info> record of the wording and font.
   function textParts(src) {
@@ -825,6 +889,6 @@ ${objs.join('\n')}
     return { box, maxWidth: Math.max(room, box.x1 - box.x0) };
   }
 
-  return { textParts, textFit, readAny, readStl, buildProject, buildKeepProject, mul, vertsOf, trisOf, partInfo, solidLeaves, estimate, readSource, usedFilaments, selectedItems, layout, build, matchFilament, preset, normColour, lum, walkPaint, bboxOf };
+  return { projectFromMeshes, paintHex, textParts, textFit, readAny, readStl, buildProject, buildKeepProject, mul, vertsOf, trisOf, partInfo, solidLeaves, estimate, readSource, usedFilaments, selectedItems, layout, build, matchFilament, preset, normColour, lum, walkPaint, bboxOf };
 })();
 if (typeof module !== 'undefined') module.exports = FF;

@@ -82,6 +82,21 @@
   .made { margin-top: 2px; font-size: 14px; color: var(--muted); }
   .made .ok { color: var(--ok); font-weight: 600; }
   .file .ctl { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 10px; align-items: center; }
+  .scad { border: 1px solid var(--line); border-radius: var(--r-m, 12px); padding: 12px; margin-bottom: 12px; background: var(--card, #fff); }
+  .scad .head { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
+  .scad .head .t { font-weight: 800; font-size: 17px; }
+  .scad details { border-top: 1px solid var(--line); padding: 8px 0; }
+  .scad summary { font-weight: 700; cursor: pointer; padding: 4px 0; }
+  .scad .opt { margin: 10px 0; }
+  .scad .opt > label { display: block; font-weight: 600; margin-bottom: 4px; }
+  .scad .opt .cap { color: var(--muted, #5B636D); font-size: 13px; margin: 2px 0 4px; }
+  .scad .opt input[type=text], .scad .opt input[type=number], .scad .opt select, .scad textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; padding: 8px; border: 1px solid var(--line); border-radius: var(--r-s); }
+  .scad .opt .range { display: flex; gap: 10px; align-items: center; } .scad .opt .range input[type=range] { flex: 1; } .scad .opt .range input[type=number] { width: 90px; }
+  .scad .opt.check label { display: flex; gap: 10px; align-items: center; font-weight: 600; } .scad .opt.check input { width: 22px; height: 22px; }
+  .scad .batch { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 4px; }
+  .scad textarea { min-height: 74px; resize: vertical; }
+  .scad .go { margin-top: 10px; width: 100%; }
+  .scad .warn { color: #8A4B00; font-size: 13px; margin: 6px 0 0; } .scad .warn li { margin: 2px 0; }
   .pers { grid-column: 1 / -1; margin-top: 10px; padding: 10px; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--panel); }
   .pers label { display: block; font-weight: 700; margin-bottom: 4px; }
   .pers textarea { width: 100%; box-sizing: border-box; min-height: 74px; font: inherit; font-size: 16px; padding: 8px; border: 1px solid var(--line); border-radius: var(--r-s); resize: vertical; }
@@ -197,12 +212,17 @@
     <p class="note">Sliced on this phone by three-slicer, a rebuild of OrcaSlicer's engine. It is new: check the first layer of your first few prints, and compare against Flash Studio if anything looks off.</p>
   </section>
 
+  <section class="block" id="scadCard" hidden>
+    <h2>Customise</h2>
+    <div id="scads"></div>
+  </section>
+
   <section class="block" id="filesCard">
     <h2>Models</h2>
     <div id="files"></div>
-    <label class="btn add" for="pick">Add 3MF or STL files</label>
-    <input id="pick" type="file" accept=".3mf,.stl,.obj,model/3mf,model/stl,application/vnd.ms-package.3dmanufacturing-3dmodel+xml,application/sla,application/octet-stream" multiple>
-    <p class="note">3MF files bring their colours and settings. STL and OBJ files are plain shapes: pick their colour in Colours below.</p>
+    <label class="btn add" for="pick">Add files</label>
+    <input id="pick" type="file" accept=".3mf,.stl,.obj,.scad,.zip,application/zip,model/3mf,model/stl,application/vnd.ms-package.3dmanufacturing-3dmodel+xml,application/sla,application/octet-stream" multiple>
+    <p class="note">3MF files bring their colours and settings. STL and OBJ files are plain shapes: pick their colour in Colours below. OpenSCAD (.scad) files open in Customise, and zips are opened for you.</p>
     <div id="recent" hidden></div>
   </section>
 
@@ -341,6 +361,21 @@ __CORE__
 
   // ---------- files ----------
   async function addFile(data, name, remember) {
+    // OpenSCAD models go to Customise; zips are opened here
+    const head = new Uint8Array(data.slice(0, 4)), isZip = head[0] === 0x50 && head[1] === 0x4b && !/\.3mf$/i.test(name);
+    if (/\.scad$/i.test(name)) return addScad(data, name, remember);
+    if (isZip) {
+      let z; try { z = await JSZip.loadAsync(data.slice(0)); } catch (e) { z = null; }
+      if (z) {
+        const names = Object.keys(z.files).filter((n) => !z.files[n].dir && !/(^|\/)(__MACOSX|\.)/.test(n));
+        if (names.some((n) => /\.scad$/i.test(n))) return addScad(data, name, remember);
+        const models = names.filter((n) => /\.(3mf|stl|obj)$/i.test(n));
+        if (!models.length) { setStatus(`${name} has no 3MF, STL, OBJ or OpenSCAD files in it.`, 'err'); return; }
+        for (const n of models) await addFile(await z.files[n].async('arraybuffer'), n.split('/').pop(), false);
+        if (remember) Recent.save({ id: name + '|' + data.byteLength, name, title: name.replace(/\.zip$/i, ''), designer: '', added: Date.now(), data, thumb: '' }).then(renderRecent);
+        return;
+      }
+    }
     setStatus(`Reading ${name}…`);
     document.body.classList.add('busy');
     try {
@@ -433,6 +468,141 @@ __CORE__
     } catch (err) { e.thumbGen = ''; }
     return e.thumbGen;
   }
+  // ---------- OpenSCAD customiser ----------
+  // .scad models: a form from the designer's options, one model or a batch (one per name), each put on the plate.
+  S.scads = [];
+  document.documentElement.dataset.pbZips = '1'; // tells the add-on not to unpack zips for us
+  let scadEngine = null;
+  const loadScadEngine = () => scadEngine || (scadEngine = loadScript('scad.js').catch((e) => { scadEngine = null; throw e; }));
+  const SCAD_FONTS = ['Liberation Sans', 'Liberation Sans:style=Bold', 'Liberation Serif', 'Liberation Serif:style=Bold', 'Liberation Mono', 'Noto Sans', 'Noto Sans:style=Bold', 'Lilita One', 'Archivo Black', 'Titan One', 'Chewy', 'Pacifico', 'Lobster'];
+  async function addScad(data, name, remember) {
+    setStatus(`Opening ${name}… The first time, this downloads OpenSCAD (about 10 MB).`);
+    document.body.classList.add('busy');
+    try {
+      await loadScadEngine();
+      const project = await SCAD.open(name, data.slice(0));
+      const strs = project.params.filter((p) => p.type === 'string' && !p.options && !Array.isArray(p.initial));
+      const batch = strs.find((p) => /name|text|label|word|line|message/i.test(p.name)) || null;
+      const sc = { id: S.nextId++, project, batchParam: '', batchList: '', guess: batch ? batch.name : (strs[0] ? strs[0].name : ''), results: [], warnings: [] };
+      S.scads.push(sc);
+      if (remember) Recent.save({ id: name + '|' + data.byteLength, name, title: project.name, designer: 'OpenSCAD', added: Date.now(), data, thumb: '' }).then(renderRecent);
+      renderScads();
+      setStatus(project.params.length ? `${project.params.length} options to change in Customise. Making it with the designer's settings first…` : 'This model has no options to change. Making it…');
+      await makeScad(sc);
+    } catch (e) {
+      console.error(e); setStatus(`${name}: couldn’t open it (${e.message || e}).`, 'err');
+    } finally { document.body.classList.remove('busy'); }
+  }
+  function scadControl(i, p, v) {
+    const id = `sp${i}_${p.name}`, label = esc(p.name.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()));
+    const cap = p.caption ? `<div class="cap">${esc(p.caption)}</div>` : '';
+    const data = `data-scad="${i}" data-param="${esc(p.name)}"`;
+    if (p.options) return `<div class="opt"><label for="${id}">${label}</label>${cap}<select id="${id}" ${data}>${p.options.map((o) => `<option value="${esc(o.value)}" ${String(o.value) === String(v) ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></div>`;
+    if (p.type === 'boolean') return `<div class="opt check"><label><input type="checkbox" ${data} ${v === true || v === 'true' ? 'checked' : ''}> ${label}</label>${cap}</div>`;
+    if (Array.isArray(p.initial)) return `<div class="opt"><label for="${id}">${label}</label>${cap}<input id="${id}" type="text" inputmode="decimal" ${data} value="${esc((Array.isArray(v) ? v : [v]).join(', '))}"></div>`;
+    if (p.type === 'number') {
+      const step = p.step || (Number.isInteger(+p.initial) ? 1 : 'any');
+      if (p.min !== undefined && p.max !== undefined) return `<div class="opt"><label for="${id}">${label}</label>${cap}<div class="range"><input type="range" min="${p.min}" max="${p.max}" step="${step}" ${data} value="${v}" aria-label="${label}"><input id="${id}" type="number" min="${p.min}" max="${p.max}" step="${step}" ${data} value="${v}"></div></div>`;
+      return `<div class="opt"><label for="${id}">${label}</label>${cap}<input id="${id}" type="number" step="${step}" ${data} value="${v}"></div>`;
+    }
+    const fontList = /font/i.test(p.name) ? ` list="scadFonts"` : '';
+    return `<div class="opt"><label for="${id}">${label}</label>${cap}<input id="${id}" type="text" ${data}${fontList} value="${esc(v)}" autocomplete="off" spellcheck="false"></div>`;
+  }
+  function renderScads() {
+    $('scadCard').hidden = !S.scads.length;
+    $('scads').innerHTML = `<datalist id="scadFonts">${SCAD_FONTS.map((f) => `<option value="${esc(f)}">`).join('')}</datalist>` + S.scads.map((sc, i) => {
+      const pr = sc.project, groups = [];
+      for (const p of pr.params) { let g = groups.find((x) => x.name === (p.group || 'Options')); if (!g) groups.push(g = { name: p.group || 'Options', list: [] }); g.list.push(p); }
+      const strs = pr.params.filter((p) => p.type === 'string' && !p.options && !Array.isArray(p.initial));
+      const bp = pr.params.find((p) => p.name === sc.batchParam);
+      return `<div class="scad">
+        <div class="head"><div><div class="t">${esc(pr.name)}</div><div class="m">OpenSCAD model · ${pr.params.length} option${pr.params.length === 1 ? '' : 's'}</div></div><button class="x" data-unscad="${i}" aria-label="Remove">×</button></div>
+        ${pr.mains.length > 1 ? `<div class="opt"><label>Which file</label><select data-main="${i}">${pr.mains.map((m) => `<option ${m === pr.main ? 'selected' : ''} value="${esc(m)}">${esc(m.replace('/work/', ''))}</option>`).join('')}</select></div>` : ''}
+        ${groups.map((g, gi) => `<details ${gi === 0 || pr.params.length <= 12 ? 'open' : ''}><summary>${esc(g.name)}</summary>${g.list.map((p) => scadControl(i, p, pr.values[p.name])).join('')}</details>`).join('')}
+        ${strs.length ? `<div class="batch">
+          <div class="opt"><label for="sb${i}">Make several</label><div class="cap">One copy for each line, for example a list of names.</div>
+            <select id="sb${i}" data-batch="${i}"><option value="">Just one</option>${strs.map((p) => `<option value="${esc(p.name)}" ${p.name === sc.batchParam ? 'selected' : ''}>One for each ${esc(p.name.replace(/_/g, ' '))}</option>`).join('')}</select></div>
+          ${bp ? `<textarea data-blist="${i}" placeholder="One per line" autocapitalize="words" spellcheck="false">${esc(sc.batchList || String(pr.values[bp.name] ?? ''))}</textarea>` : ''}
+        </div>` : ''}
+        <button class="btn primary go" data-make="${i}" ${sc.busy ? 'disabled' : ''}>${sc.busy ? 'Making…' : sc.results.length ? 'Update the plate' : 'Put it on the plate'}</button>
+        <div class="row" style="margin-top:8px"><label class="btn small" style="cursor:pointer">Add a font file<input type="file" accept=".ttf,.otf" data-scadfont="${i}" hidden></label></div>
+        ${sc.warnings.length ? `<ul class="warn">${sc.warnings.slice(0, 6).map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
+      </div>`;
+    }).join('');
+  }
+  async function makeScad(sc) {
+    if (sc.busy) return;
+    const pr = sc.project;
+    const bp = pr.params.find((p) => p.name === sc.batchParam);
+    const list = bp ? (sc.batchList || String(pr.values[bp.name] ?? '')).split('\n').map((x) => x.trim()).filter(Boolean) : [null];
+    if (!list.length) { setStatus('Type at least one line to make.', 'err'); return; }
+    sc.busy = true; sc.warnings = []; renderScads();
+    // take the old ones off the plate
+    S.entries = S.entries.filter((e) => !sc.results.includes(e.id)); sc.results = [];
+    let made = 0;
+    try {
+      for (let k = 0; k < list.length; k++) {
+        const vals = Object.assign({}, pr.values); if (bp) vals[bp.name] = list[k];
+        const title = pr.name + (list[k] !== null ? ' – ' + list[k] : '');
+        setStatus(list.length > 1 ? `Making ${k + 1} of ${list.length}: ${list[k]}…` : `Making ${pr.name}…`);
+        try {
+          let r = await SCAD.build(pr, vals, title);
+          // on the PC, fonts the model names (Arial, Segoe UI…) can come from Windows
+          if (r.missingFonts && r.missingFonts.length && typeof window.pbDesktopFont === 'function') {
+            let added = 0;
+            for (const f of r.missingFonts) {
+              const fam = f.split(':')[0].trim(); if (!fam || SCAD.hasFont(fam)) continue;
+              const buf = await window.pbDesktopFont(fam).catch(() => null);
+              if (buf) { SCAD.addFont(fam + '.ttf', buf.buffer ? buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) : buf, fam); added++; }
+            }
+            if (added) r = await SCAD.build(pr, vals, title);
+          }
+          for (const w of r.warnings) if (!sc.warnings.includes(w)) sc.warnings.push(w);
+          const before = S.entries.length;
+          await addFile(r.data, title + '.3mf', false);
+          if (S.entries.length > before) { sc.results.push(S.entries[S.entries.length - 1].id); made++; }
+        } catch (e) { sc.warnings.unshift(`${list[k] !== null ? list[k] + ': ' : ''}${e.message || e}`); }
+      }
+    } finally { sc.busy = false; }
+    renderScads(); filesChanged();
+    if (made) setStatus(`Made ${made} model${made === 1 ? '' : 's'}${made < list.length ? ` (${list.length - made} couldn’t be made: see Customise)` : ''}. ${made === 1 ? 'It’s' : 'They’re'} on the plate.`, made < list.length ? 'err' : 'ok');
+    else setStatus('Couldn’t make it. See the notes in Customise.', 'err');
+  }
+  const readScadValue = (sc, t) => {
+    const p = sc.project.params.find((x) => x.name === t.dataset.param); if (!p) return;
+    let v = t.type === 'checkbox' ? t.checked : t.value;
+    if (p.type === 'number' && !Array.isArray(p.initial) && t.type !== 'checkbox') v = +v;
+    sc.project.values[p.name] = v;
+    if (t.type === 'range' || t.type === 'number') document.querySelectorAll(`[data-scad="${t.dataset.scad}"][data-param="${CSS.escape(p.name)}"]`).forEach((o) => { if (o !== t) o.value = v; });
+  };
+  $('scads').addEventListener('input', (ev) => {
+    const t = ev.target;
+    if (t.dataset.param) readScadValue(S.scads[+t.dataset.scad], t);
+    if (t.dataset.blist) S.scads[+t.dataset.blist].batchList = t.value;
+  });
+  $('scads').addEventListener('change', async (ev) => {
+    const t = ev.target;
+    if (t.dataset.param) readScadValue(S.scads[+t.dataset.scad], t);
+    if (t.dataset.batch) { const sc = S.scads[+t.dataset.batch]; sc.batchParam = t.value; sc.batchList = ''; renderScads(); }
+    if (t.dataset.main) {
+      const sc = S.scads[+t.dataset.main]; sc.project.main = t.value;
+      setStatus('Reading the options…'); try { await SCAD.readOptions(sc.project); } catch (e) { setStatus('Couldn’t read it: ' + e.message, 'err'); } renderScads(); setStatus('');
+    }
+    if (t.dataset.scadfont && t.files[0]) {
+      const f = t.files[0], buf = await f.arrayBuffer();
+      SCAD.addFont(f.name, buf, f.name.replace(/\.(ttf|otf)$/i, ''));
+      let fam = f.name.replace(/\.(ttf|otf)$/i, '');
+      try { await loadTextEngine(); const font = opentype.parse(buf); fam = font.getEnglishName('preferredFamily') || font.getEnglishName('fontFamily') || fam; } catch (e) {}
+      if (!SCAD_FONTS.includes(fam)) SCAD_FONTS.push(fam);
+      renderScads(); setStatus(`Added the font “${fam}”. Type that name in the font option.`, 'ok');
+    }
+  });
+  $('scads').addEventListener('click', (ev) => {
+    const t = ev.target.closest('button'); if (!t) return;
+    if (t.dataset.make) makeScad(S.scads[+t.dataset.make]);
+    if (t.dataset.unscad) { const sc = S.scads.splice(+t.dataset.unscad, 1)[0]; S.entries = S.entries.filter((e) => !sc.results.includes(e.id)); renderScads(); filesChanged(); }
+  });
+
   // ---------- personalised names ----------
   // Models made with Bambu Studio's text tool keep the name as its own part: swap in new names, one copy each.
   const NAME_FONTS = [

@@ -150,6 +150,7 @@ function printerBridge(SITE_ORIGINS, GM, JSZip) {
   document.addEventListener('change', async (ev) => {
     const input = ev.target;
     if (!input || input.id !== 'pick' || input.dataset.pbUnzipped) return;
+    if (document.documentElement.dataset.pbZips) return; // newer Plate Builder opens zips (and OpenSCAD models in them) itself
     const picked = [...(input.files || [])];
     const isZip = (f) => /\.zip$/i.test(f.name) || /zip/.test(f.type);
     if (!picked.some(isZip)) return;
@@ -174,7 +175,7 @@ function printerBridge(SITE_ORIGINS, GM, JSZip) {
     delete input.dataset.pbUnzipped;
   }, true);
   function setStatus(t) { const el = document.getElementById('status'); if (el) { el.textContent = t; el.className = 'status err'; } }
-  document.documentElement.dataset.pbBridge = '2.1.0';
+  document.documentElement.dataset.pbBridge = '2.2.0';
   window.dispatchEvent(new Event('pb-bridge'));
   return { injectFiles };
 }

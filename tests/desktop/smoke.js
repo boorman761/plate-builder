@@ -33,7 +33,7 @@ const FIX = path.join(ROOT, 'tests', 'fixtures');
   await win.waitForLoadState('domcontentloaded'); await win.waitForTimeout(1500);
   const ok = (name, cond) => console.log((cond ? 'PASS ' : 'FAIL ') + name);
   ok('app loads', (await win.title()).length > 0 && !!(await win.$('#pick')));
-  ok('printer bridge present', await win.evaluate(() => document.documentElement.dataset.pbBridge === '2.1.0' && document.documentElement.dataset.pbDesktop === '1'));
+  ok('printer bridge present', await win.evaluate(() => !!document.documentElement.dataset.pbBridge && document.documentElement.dataset.pbDesktop === '1'));
   const downloads = await app.evaluate(({ app }) => app.getPath('downloads'));
   console.log('  downloads folder:', downloads);
   // 1. a file arriving in Downloads goes on the plate
@@ -83,6 +83,14 @@ const FIX = path.join(ROOT, 'tests', 'fixtures');
     const st = await win.textContent('#status');
     console.log('  status:', st);
     ok('Names: made with the installed original font', /2 names/.test(st));
+  }
+  // 4e. an OpenSCAD model arriving in Downloads opens in Customise and goes on the plate
+  {
+    const before = await win.locator('#files .file').count();
+    fs.copyFileSync(path.join(FIX, 'name-keyring.scad'), path.join(downloads, 'name-keyring.scad'));
+    await win.waitForFunction(() => /It’s on the plate|Couldn/.test(document.getElementById('status').textContent), null, { timeout: 90000 });
+    console.log('  status:', await win.textContent('#status'));
+    ok('OpenSCAD: options shown and model made', (await win.locator('.scad [data-param]').count()) >= 5 && (await win.locator('#files .file').count()) === before + 1);
   }
   // 5. printer: settings check goes through the app
   await win.evaluate(() => window.postMessage({ id: 't1', type: 'pb-settings' }, location.origin));

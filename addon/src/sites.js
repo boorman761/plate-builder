@@ -7,7 +7,7 @@
   if (location.origin === PB_ORIGIN) { printerBridge(SITE_ORIGINS, typeof GM !== 'undefined' ? GM : undefined, typeof JSZip !== 'undefined' ? JSZip : undefined); return; }
   const host = location.hostname.replace(/^www\./, '');
   const isMW = /(^|\.)makerworld\.com$/.test(host);
-  const MODEL_EXT = /\.(3mf|stl|obj)$/i;
+  const MODEL_EXT = /\.(3mf|stl|obj|scad)$/i;
   let pbWin = null, pbReady = false;
 
   const API = '/api/v1/design-service';
@@ -103,6 +103,8 @@
     if (!(/\.zip$/i.test(file.name) || (pk && !/\.3mf$/i.test(file.name)))) return [file];
     if (typeof JSZip === 'undefined') throw new Error('this needs the zip reader, which didn’t load. Close and reopen Safari, then try again');
     const z = await JSZip.loadAsync(file.data);
+    // an OpenSCAD model with its files: Plate Builder opens the zip as it is
+    if (Object.keys(z.files).some((n) => /\.scad$/i.test(n))) return [file];
     const out = [];
     for (const e of Object.values(z.files)) {
       if (e.dir || /(^|\/)(__MACOSX|\.)/.test(e.name) || !MODEL_EXT.test(e.name)) continue;

@@ -1,6 +1,6 @@
 # Plate Builder
 
-Combine 3D model files (MakerWorld / Bambu 3MF, Orca and Prusa 3MF, STL, OBJ, zips of them) onto one build plate and convert them for Flashforge printers: AD5X, Adventurer 5M / 5M Pro, Creator 5 / 5 Pro. No accounts, no server: everything runs on your device.
+Combine 3D model files (MakerWorld / Bambu 3MF, Orca and Prusa 3MF, STL, OBJ, zips of them) onto one build plate, customise OpenSCAD models (.scad, with BOSL2 and the other common libraries) and convert them for Flashforge printers: AD5X, Adventurer 5M / 5M Pro, Creator 5 / 5 Pro. No accounts, no server: everything runs on your device.
 
 There are three ways to use it, all built from this one repository:
 
@@ -22,6 +22,8 @@ web/          the app's page
   app.html          UI (template: __PROFILES__ and __CORE__ are filled in by the build)
   slice-worker.js   runs the phone slicer (three-slicer, WebAssembly) off the main thread
   vendor/           three-slicer (AGPL-3.0) and JSZip (MIT)
+  scad.js, scad-worker.js  the OpenSCAD customiser (Customise card)
+  openscad/         OpenSCAD WebAssembly build (GPL-2.0+), libraries and fonts
 addon/src/    the add-on, in parts
   header.txt        userscript header (@match list: the sites it works on)
   sites.js          the "Send to Plate Builder" button on model sites
@@ -57,6 +59,7 @@ python scripts/build.py
 (cd dist/web && python -m http.server 8765 &)
 node tests/web/ui_sites.js        # add-on on Printables / Thingiverse / direct links (mock sites)
 node tests/web/ui_makerworld.js   # add-on on MakerWorld (mock)
+node tests/web/ui_scad.js         # OpenSCAD customiser: options, a batch of names, colours
 node tests/web/ui_print.js "Creator 5 Pro"   # send to printer (mock printer)
 node tests/web/ui_zip.js          # zips in Add files
 node tests/web/ui_slice.js "Creator 5 Pro"   # phone slicer

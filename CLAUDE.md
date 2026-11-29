@@ -28,6 +28,12 @@ Read README.md for the layout. This file holds what was learned the hard way.
 - Fonts: six OFL/Apache fonts in web/fonts; the desktop app can also use the designer's original font if it's installed (window.pbDesktopFont → main reads Windows' font folders).
 - Detailed models (the reindeer sweater is 1M triangles) make big files, as every copy carries its own mesh copy (see Formats). The app warns over 40 MB.
 
+## OpenSCAD customiser (Customise card)
+- web/openscad/ is openscad-playground 2.4.0's OpenSCAD 2025.03.25 wasm (GPL-2.0+, licence alongside) with its library zips (BOSL2, MCAD…) and fonts.zip; ~16 MB, loaded only when a .scad arrives. scad-worker.js runs one fresh instance per build.
+- Options come from `-o x.param` (the MakerWorld/Thingiverse customiser comments). Models export as OFF because only OFF keeps colour(); SCAD.toParts makes one part per colour when each colour is a closed solid, otherwise one painted part. The colour covering most surface is filament 1.
+- .scad files and zips holding .scad open in Customise; "Make several" builds one copy per line (e.g. names). On the PC, fonts a model names are fetched from Windows (pbDesktopFont) and the build reruns.
+- The app sets data-pb-zips, so add-on ≥2.2 leaves zips for the app to open; older add-ons still unpack them.
+
 ## Printer API (Flashforge, port 8898)
 - POST /detail {serialNumber, checkCode} → status, name, matlStationInfo.slotInfos.
 - POST /uploadGcode multipart (gcodeFile) with headers serialNumber, checkCode, fileSize, printNow, levelingBeforePrint, flowCalibration, timeLapseVideo, useMatlStation, gcodeToolCnt, materialMappings (base64 JSON of {toolId, slotId, materialName, toolMaterialColor, slotMaterialColor}); no firstLayerInspection header for Creator 5. Mappings only apply to .3mf uploads on Creator 5.

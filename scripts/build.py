@@ -30,6 +30,9 @@ def build_web(addon):
         for f in os.listdir(P('web', 'vendor', lib)):
             shutil.copy(P('web', 'vendor', lib, f), out)
     shutil.copy(P('core', 'text3d.js'), out)
+    shutil.copy(P('web', 'scad.js'), out)
+    shutil.copy(P('web', 'scad-worker.js'), out)
+    shutil.copytree(P('web', 'openscad'), os.path.join(out, 'openscad'))
     shutil.copytree(P('web', 'fonts'), os.path.join(out, 'fonts'))
     open(os.path.join(out, 'plate-builder.user.js'), 'w', encoding='utf-8').write(addon)
 

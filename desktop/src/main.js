@@ -13,7 +13,7 @@ const http = require('http');
 const DEV = !app.isPackaged;
 const WEB = DEV ? path.join(__dirname, '..', '..', 'dist', 'web') : path.join(process.resourcesPath, 'web');
 const BRIDGE = DEV ? path.join(__dirname, '..', '..', 'addon', 'src', 'bridge.js') : path.join(process.resourcesPath, 'bridge.js');
-const MODEL = /\.(3mf|stl|obj|zip)$/i;
+const MODEL = /\.(3mf|stl|obj|scad|zip)$/i;
 const SITES = [
   ['MakerWorld', 'https://makerworld.com/'],
   ['Printables', 'https://www.printables.com/'],
