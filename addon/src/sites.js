@@ -202,6 +202,8 @@
     ? files.forEach((f) => w.postMessage({ type: 'pb-file', name: f.name, data: f.data }, PB_ORIGIN))
     : w.postMessage({ type: 'pb-files', files }, PB_ORIGIN);
   function handOver(files) {
+    // the Chrome extension sends files to the Plate Builder app on this PC instead
+    if (typeof self.pbSendToApp === 'function') return self.pbSendToApp(files, { toast, sheet, saveInstead });
     if (pbWin && !pbWin.closed && pbReady) { post(pbWin, files); toast('Added to Plate Builder ✓ Switch tabs to see it.', 'ok'); return; }
     readySheet(files);
   }

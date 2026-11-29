@@ -36,7 +36,10 @@ jobs:
           node tests/web/ui_names.js
       - name: Desktop app tests
         env: { ELECTRON: desktop/node_modules/electron/dist/electron }
-        run: xvfb-run -a node tests/desktop/smoke.js | tee smoke.txt && ! grep -q FAIL smoke.txt
+        run: |
+          xvfb-run -a node tests/desktop/smoke.js | tee smoke.txt
+          CHROME=/usr/bin/google-chrome xvfb-run -a node tests/desktop/chrome_ext.js | tee -a smoke.txt
+          ! grep -q FAIL smoke.txt
 
   windows:
     needs: test

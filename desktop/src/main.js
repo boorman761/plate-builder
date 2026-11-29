@@ -8,6 +8,7 @@ const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const http = require('http');
 
 const DEV = !app.isPackaged;
 const WEB = DEV ? path.join(__dirname, '..', '..', 'dist', 'web') : path.join(process.resourcesPath, 'web');
@@ -273,6 +274,46 @@ ipcMain.handle('pb-font', (e, family) => {
   return hit ? fs.readFileSync(hit.file) : null;
 });
 
+
+// ---------- the Chrome button ----------
+// The "Send to Plate Builder" extension in Chrome or Edge posts model files here. Only this PC can reach it,
+// and only browser extensions are let in (web pages can't post to it).
+const INBOX_PORT = 47811;
+const EXT = DEV ? path.join(__dirname, '..', '..', 'dist', 'chrome') : path.join(process.resourcesPath, 'chrome-extension');
+function startInbox() {
+  const srv = http.createServer((req, res) => {
+    const origin = req.headers.origin || '';
+    const send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json', 'access-control-allow-origin': origin || '*' }); res.end(JSON.stringify(obj)); };
+    const u = new URL(req.url, 'http://127.0.0.1');
+    const fromExtension = /^chrome-extension:\/\/[a-p]{32}$/.test(origin);
+    // anyone on this PC may ask whether the app is running; only an extension may send it files
+    if (!(fromExtension || (req.method === 'GET' && !origin && u.pathname === '/ping'))) return send(403, { ok: false, message: 'not allowed' });
+    if (req.method === 'OPTIONS') { res.writeHead(204, { 'access-control-allow-origin': origin, 'access-control-allow-methods': 'GET, POST', 'access-control-allow-headers': 'content-type' }); return res.end(); }
+    if (u.pathname === '/ping') return send(200, { ok: true, app: 'Plate Builder', version: app.getVersion() });
+    if (u.pathname === '/show' && req.method === 'POST') { if (!main) createMain(); else { if (main.isMinimized()) main.restore(); main.show(); main.focus(); } return send(200, { ok: true }); }
+    if (u.pathname === '/add' && req.method === 'POST') {
+      const name = path.basename(u.searchParams.get('name') || '');
+      if (!MODEL.test(name)) return send(400, { ok: false, message: 'only 3MF, STL, OBJ and zip files' });
+      const chunks = []; let size = 0;
+      req.on('data', (c) => { size += c.length; if (size > 500 * 1048576) { req.destroy(); return; } chunks.push(c); });
+      req.on('end', () => { sendFiles([{ name, data: Buffer.concat(chunks) }], 'from Chrome'); send(200, { ok: true }); });
+      return;
+    }
+    send(404, { ok: false, message: 'not found' });
+  });
+  srv.on('error', (e) => console.error('Chrome button inbox:', e.message));
+  srv.listen(INBOX_PORT, '127.0.0.1');
+}
+async function chromeButtonHelp() {
+  const r = await dialog.showMessageBox(main, {
+    type: 'info', title: 'Add the Chrome button',
+    message: 'Add a "Send to Plate Builder" button to MakerWorld and the other model sites in Chrome (or Edge).',
+    detail: '1. In Chrome, go to chrome://extensions (Edge: edge://extensions).\n2. Turn on Developer mode (top right).\n3. Click "Load unpacked" and choose the folder that opens when you click Show the folder below. Its location is copied, so you can paste it into the folder box.\n\nKeep Plate Builder open while you browse: models you send appear on the plate straight away.',
+    buttons: ['Show the folder', 'Close'], defaultId: 0, cancelId: 1,
+  });
+  if (r.response === 0) { require('electron').clipboard.writeText(EXT); shell.openPath(EXT); }
+}
+
 // ---------- menu ----------
 function buildMenu() {
   const t = [
@@ -297,6 +338,7 @@ function buildMenu() {
     { label: 'View', submenu: [{ role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'resetZoom' }, { type: 'separator' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] },
     { role: 'windowMenu' },
     { label: 'Help', submenu: [
+      { label: 'Add the Chrome button…', click: () => chromeButtonHelp() },
       { label: 'Check for updates', click: () => checkForUpdatesNow() },
       { label: 'About Plate Builder', click: () => dialog.showMessageBox(main, { type: 'info', title: 'Plate Builder', message: 'Plate Builder ' + app.getVersion() }) },
     ] },
@@ -312,6 +354,7 @@ app.whenReady().then(() => {
   createMain();
   watchDownloads(settings.watchDownloads);
   setUpUpdates();
+  startInbox();
   app.on('activate', () => { if (!main) createMain(); });
 });
 app.on('window-all-closed', () => app.quit());

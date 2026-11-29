@@ -9,6 +9,7 @@ There are three ways to use it, all built from this one repository:
 | **Web app** | `dist/web/`, hosted on Netlify | iPhone (Safari), any browser |
 | **Add-on** | `dist/addon/Send to Plate Builder.user.js` | Safari on iPhone with the free *Userscripts* app, or Chrome/Edge with *Tampermonkey* |
 | **Desktop app** | `desktop/` (Electron) | Windows |
+| **Chrome button** | `chrome/` (built into `dist/chrome`) | Chrome or Edge on the PC, sending to the desktop app |
 
 ## What's where
 

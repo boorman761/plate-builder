@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Send to Plate Builder",
+  "version": "1.0.0",
+  "description": "Adds a Send to Plate Builder button on 3D model sites, which puts the model straight into the Plate Builder app on this PC.",
+  "icons": { "16": "icon16.png", "48": "icon48.png", "128": "icon128.png" },
+  "background": { "service_worker": "background.js" },
+  "host_permissions": ["http://127.0.0.1:47811/*", "https://*/*"],
+  "content_scripts": [{
+    "matches": [
+      "https://makerworld.com/*", "https://*.makerworld.com/*", "https://www.printables.com/*", "https://www.thingiverse.com/*",
+      "https://www.crealitycloud.com/*", "https://www.makeronline.com/*", "https://*.snapmaker.com/*", "https://www.myminifactory.com/*",
+      "https://thangs.com/*", "https://www.creativefabrica.com/*"
+    ],
+    "js": ["jszip.min.js", "glue.js", "plate-builder.user.js"],
+    "run_at": "document_idle"
+  }],
+  "action": { "default_title": "Send to Plate Builder" }
+}
