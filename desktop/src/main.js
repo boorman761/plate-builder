@@ -29,7 +29,7 @@ const SITES = [
 
 // ---------- settings ----------
 const SETTINGS = path.join(app.getPath('userData'), 'settings.json');
-let settings = { watchDownloads: true, openInFlashStudio: true, flashStudio: '', bambuStudio: '' };
+let settings = { watchDownloads: true, sitesInBrowser: true, openInFlashStudio: true, flashStudio: '', bambuStudio: '' };
 try { settings = Object.assign(settings, JSON.parse(fs.readFileSync(SETTINGS, 'utf8'))); } catch (e) { /* first run */ }
 const saveSettings = () => { try { fs.writeFileSync(SETTINGS, JSON.stringify(settings, null, 2)); } catch (e) {} };
 const OUT_DIR = path.join(app.getPath('documents'), 'Plate Builder');
@@ -55,9 +55,10 @@ function createMain() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: false, nodeIntegration: false },
   });
   main.loadURL('app://plate-builder/index.html');
-  // links in the app (Find models and so on) open in the built-in browser; anything else in the normal browser
+  // links in the app open in your normal browser (Chrome, with the Send to Plate Builder button);
+  // with "Open model sites in your browser" off, model sites open in the built-in Find models window instead
   main.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/.test(url)) (SITES.some(([, s]) => new URL(s).hostname.replace(/^www\./, '') === new URL(url).hostname.replace(/^www\./, '')) ? openBrowse(url) : shell.openExternal(url));
+    if (/^https?:/.test(url)) (!settings.sitesInBrowser && SITES.some(([, s]) => new URL(s).hostname.replace(/^www\./, '') === new URL(url).hostname.replace(/^www\./, '')) ? openBrowse(url) : shell.openExternal(url));
     return { action: 'deny' };
   });
   main.on('closed', () => { main = null; });
@@ -335,6 +336,8 @@ function buildMenu() {
     ] },
     { label: 'Find models', submenu: [
       ...SITES.map(([label, url]) => ({ label, click: () => openBrowse(url) })),
+      { type: 'separator' },
+      { label: 'Open model sites from the main page in your browser', type: 'checkbox', checked: settings.sitesInBrowser, click: (m) => { settings.sitesInBrowser = m.checked; saveSettings(); } },
       { type: 'separator' },
       { label: 'Back', accelerator: 'Alt+Left', click: () => browse && browse.webContents.navigationHistory.canGoBack() && browse.webContents.navigationHistory.goBack() },
       { label: 'Forward', accelerator: 'Alt+Right', click: () => browse && browse.webContents.navigationHistory.canGoForward() && browse.webContents.navigationHistory.goForward() },

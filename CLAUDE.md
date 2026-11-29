@@ -47,6 +47,7 @@ Read README.md for the layout. This file holds what was learned the hard way.
 
 ## Desktop app
 - Serves dist/web over app://plate-builder so module workers and WebAssembly work.
+- Site links on the main page open in Phil's normal browser (Chrome, with the Chrome button) by default; Find models → "Open model sites from the main page in your browser" (settings.sitesInBrowser) turns that off. The File/Find models menu always uses the built-in window.
 - The Find models window uses a persistent session ('persist:sites'); downloads of 3MF/STL/OBJ/zip go straight onto the plate.
 - Watches the Downloads folder for new model files (File menu toggle).
 - Phil doesn't want direct printer sending on the desktop: Flash Studio slices and sends. The main button is "Open in Flash Studio": it saves the plate to Documents\Plate Builder and launches Flash Studio with it (found in Program Files / LocalAppData\Programs, or chosen once via File → Choose Flash Studio…). Slice and Read-from-printer are hidden (html[data-pb-desktop]).
