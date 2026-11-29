@@ -642,12 +642,13 @@ __CORE__
   }
   function personalPanel(e, i) {
     const names = e.personal ? e.personal.names.join('\n') : e.text.text;
-    const fk = e.personal ? e.personal.fontKey : (hasOriginalFont() ? 'orig' : NAME_FONTS[0].key);
+    const was = e.text.unknown ? 'the old name' : `“${esc(e.text.text)}”`;
+    const fk = e.personal ? e.personal.fontKey : (hasOriginalFont() && e.text.font ? 'orig' : NAME_FONTS[0].key);
     return `<div class="pers">
       <label for="names${i}">Names</label>
       <textarea id="names${i}" data-names="${i}" autocapitalize="words" spellcheck="false" placeholder="One name per line">${esc(names)}</textarea>
       <div class="row"><select data-font="${i}" aria-label="Font">${fontChoices(e).map((f) => `<option value="${f.key}" ${f.key === fk ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}<option value="file">Use a font file…</option></select></div>
-      <p class="note">One name per line. Each name makes its own copy, in place of “${esc(e.text.text)}”. Long names are shrunk to fit.</p>
+      <p class="note">One name per line. Each name makes its own copy, in place of ${was}. Long names are shrunk to fit.${e.text.unknown ? ' This model’s name wasn’t saved as editable text, so new names are sized to fill the old name’s space. Pick a font that looks close.' : ''}</p>
     </div>`;
   }
   async function setPersonal(e, names, fontKey) {
@@ -664,7 +665,8 @@ __CORE__
       job.fontName = fontKey === 'orig' ? e.text.font : fam || ((fontChoices(e).find((f) => f.key === fontKey) || {}).name || '').replace(/\s*\(.*\)$/, '');
       job.geomFor = (name) => {
         if (!geo.has(name)) {
-          const m = TEXT3D.replaceName(font, name, { text: e.text.text, box: fit.box }, { maxWidth: fit.maxWidth, bold: e.text.bold && fontKey === 'orig' });
+          let m = TEXT3D.replaceName(font, name, { text: e.text.text, box: fit.box }, { maxWidth: fit.maxWidth, bold: e.text.bold && fontKey === 'orig' });
+          if (m && fit.axes) m = FF.fromTextAxes(fit.axes, m); // name part with no saved text: back into the part's own axes
           geo.set(name, m && { mesh: m, v: Float32Array.from(m.verts), idx: Uint32Array.from(m.tris), xml: null });
         }
         return geo.get(name);

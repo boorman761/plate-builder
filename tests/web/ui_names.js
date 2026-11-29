@@ -14,7 +14,8 @@ const file = process.argv[2] || path.join(__dirname, '..', 'fixtures', 'name-tag
   await pg.setInputFiles('#pick', file);
   await pg.waitForSelector('[data-names]', { timeout: 60000 });
   const ok = (n, c) => console.log((c ? 'PASS ' : 'FAIL ') + n);
-  ok('Names box shows the original name', (await pg.inputValue('[data-names]')).length > 0);
+  if (process.env.NOTEXT) ok('Names box offered for a name part with no saved text', /old name/.test(await pg.textContent('.pers .note')));
+  else ok('Names box shows the original name', (await pg.inputValue('[data-names]')).length > 0);
   await pg.fill('[data-names]', 'Emma\nJack\nChristopher\nNan & Grandad');
   await pg.waitForTimeout(4000);
   console.log('  status:', await pg.textContent('#status'));

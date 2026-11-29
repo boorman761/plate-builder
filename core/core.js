@@ -857,7 +857,48 @@ ${parts.map((p, i) => `    <part id="${i + 1}" subtype="normal_part">
         return m;
       });
     }
+    if (out.length) return out;
+    // No editable text saved (it was copied from another project, or made elsewhere), but a part called "text_shape",
+    // "name" or similar that is flat and sits on the model: treat it as the name, with the wording unknown.
+    for (const [oid, block] of src.msObjects) {
+      const solids = solidLeaves(src, oid); if (solids.length < 2) continue;
+      block.replace(/<part\s+id="(\d+)"[^>]*>([\s\S]*?)<\/part>/g, (m, pid, body) => {
+        const nm = (/<metadata\s+key="name"\s+value="([^"]*)"/.exec(body) || [])[1] || '';
+        if (!/text|name|letter|word|label/i.test(nm.replace(/\.(stl|obj|3mf)$/i, ''))) return m;
+        const leaf = solids.find((l) => l.id === +pid); if (!leaf) return m;
+        const v = vertsOf(src, leaf), lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+        for (let i = 0; i < v.length; i += 3) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], v[i + k]); hi[k] = Math.max(hi[k], v[i + k]); }
+        const ext = [0, 1, 2].map((k) => hi[k] - lo[k]).sort((a, b) => a - b);
+        if (!(ext[0] < ext[1] * 0.5)) return m; // not flat, so probably not lettering
+        out.push({ oid, partId: +pid, info: {}, leaf, text: '', font: '', bold: false, unknown: true, partName: nm });
+        return m;
+      });
+    }
     return out;
+  }
+  // For a name part with no saved text: which of its own axes run across, up and out of the model,
+  // judged by how the part sits in the model (read from above, up = +Y).
+  function textAxes(leaf, v) {
+    const M = leaf.M, img = [0, 1, 2].map((k) => [M[k * 3], M[k * 3 + 1], M[k * 3 + 2]]);
+    const ext = [0, 1, 2].map((k) => { let a = Infinity, b = -Infinity; for (let i = k; i < v.length; i += 3) { a = Math.min(a, v[i]); b = Math.max(b, v[i]); } return b - a; });
+    // the thinnest way through is the depth
+    const depth = [0, 1, 2].reduce((a, b) => (ext[b] < ext[a] ? b : a));
+    const rest = [0, 1, 2].filter((k) => k !== depth);
+    const up = Math.abs(img[rest[0]][1]) >= Math.abs(img[rest[1]][1]) ? rest[0] : rest[1];
+    const across = rest.find((k) => k !== up);
+    return { across, up, depth, sa: Math.sign(img[across][0]) || 1, su: Math.sign(img[up][1]) || 1 };
+  }
+  // part coordinates <-> text coordinates (x across, y up, z depth)
+  const axesMatrix = (ax) => { const C = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; C[ax.across * 3] = ax.sa; C[ax.up * 3 + 1] = ax.su; C[ax.depth * 3 + 2] = 1; return C; };
+  function fromTextAxes(ax, mesh) {
+    const v = mesh.verts, out = new Array(v.length);
+    for (let i = 0; i < v.length; i += 3) { out[i + ax.across] = v[i] * ax.sa; out[i + ax.up] = v[i + 1] * ax.su; out[i + ax.depth] = v[i + 2]; }
+    // a mirror-image mapping turns the triangles inside out: flip them back
+    const perm = [ax.across, ax.up, ax.depth], odd = (perm[0] > perm[1]) + (perm[0] > perm[2]) + (perm[1] > perm[2]);
+    const det = (odd % 2 ? -1 : 1) * ax.sa * ax.su;
+    let tris = mesh.tris;
+    if (det < 0) { tris = tris.slice(); for (let i = 0; i < tris.length; i += 3) { const t = tris[i + 1]; tris[i + 1] = tris[i + 2]; tris[i + 2] = t; } }
+    return { verts: out, tris };
   }
   const inv = (M) => { // inverse of a row-vector transform (rotation/scale + translation)
     const [a, b, c, d, e, f, g, h, i, x, y, z] = M;
@@ -867,12 +908,18 @@ ${parts.map((p, i) => `    <part id="${i + 1}" subtype="normal_part">
   };
   // Where the old name sits (in its own coordinates), and how wide a new one can be before it runs off the model.
   function textFit(src, tp) {
-    const v = vertsOf(src, tp.leaf);
+    let v = vertsOf(src, tp.leaf), C = null, ax = null;
+    if (tp.unknown) { // work in text coordinates: x across, y up, z depth
+      ax = textAxes(tp.leaf, v); C = axesMatrix(ax);
+      const w = new Float64Array(v.length);
+      for (let i = 0; i < v.length; i += 3) { w[i] = v[i + ax.across] * ax.sa; w[i + 1] = v[i + ax.up] * ax.su; w[i + 2] = v[i + ax.depth]; }
+      v = w;
+    }
     const box = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity, z0: Infinity, z1: -Infinity };
     for (let i = 0; i < v.length; i += 3) {
       box.x0 = Math.min(box.x0, v[i]); box.x1 = Math.max(box.x1, v[i]); box.y0 = Math.min(box.y0, v[i + 1]); box.y1 = Math.max(box.y1, v[i + 1]); box.z0 = Math.min(box.z0, v[i + 2]); box.z1 = Math.max(box.z1, v[i + 2]);
     }
-    const toText = inv(tp.leaf.M), cx = (box.x0 + box.x1) / 2;
+    const toText = C ? mul(inv(tp.leaf.M), C) : inv(tp.leaf.M), cx = (box.x0 + box.x1) / 2;
     let left = Infinity, right = Infinity;
     for (const l of solidLeaves(src, tp.oid)) {
       if (l === tp.leaf || l.id === tp.leaf.id) continue;
@@ -886,9 +933,9 @@ ${parts.map((p, i) => `    <part id="${i + 1}" subtype="normal_part">
       if (bx1 > bx0) { left = Math.min(left, cx - bx0); right = Math.min(right, bx1 - cx); }
     }
     const room = isFinite(left) && isFinite(right) ? 2 * Math.min(left, right) * 0.88 : 0;
-    return { box, maxWidth: Math.max(room, box.x1 - box.x0) };
+    return { box, maxWidth: Math.max(room, box.x1 - box.x0), axes: ax };
   }
 
-  return { projectFromMeshes, paintHex, textParts, textFit, readAny, readStl, buildProject, buildKeepProject, mul, vertsOf, trisOf, partInfo, solidLeaves, estimate, readSource, usedFilaments, selectedItems, layout, build, matchFilament, preset, normColour, lum, walkPaint, bboxOf };
+  return { projectFromMeshes, paintHex, textParts, textFit, fromTextAxes, readAny, readStl, buildProject, buildKeepProject, mul, vertsOf, trisOf, partInfo, solidLeaves, estimate, readSource, usedFilaments, selectedItems, layout, build, matchFilament, preset, normColour, lum, walkPaint, bboxOf };
 })();
 if (typeof module !== 'undefined') module.exports = FF;
