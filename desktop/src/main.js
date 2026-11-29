@@ -216,7 +216,9 @@ ipcMain.on('pb-bridge-path', (e) => { e.returnValue = BRIDGE; });
 // ---------- updates ----------
 // New versions are published as GitHub releases (see .github/workflows/desktop.yml). The app checks at
 // start-up and every few hours, downloads in the background, and offers to restart when it's ready.
-let updateChecking = false, manualCheck = false;
+let updateChecking = false, manualCheck = false, downloaded = null;
+// installs quietly (no installer windows) and opens Plate Builder again afterwards
+function installNow() { status('Installing the update… Plate Builder will reopen in a moment.'); setTimeout(() => autoUpdater.quitAndInstall(true, true), 800); }
 function setUpUpdates() {
   if (DEV) return;
   autoUpdater.autoDownload = true;
@@ -225,13 +227,15 @@ function setUpUpdates() {
   autoUpdater.on('update-not-available', () => { if (manualCheck) dialog.showMessageBox(main, { type: 'info', title: 'Up to date', message: `You have the latest version (${app.getVersion()}).` }); manualCheck = false; });
   autoUpdater.on('error', (err) => { if (manualCheck) dialog.showMessageBox(main, { type: 'warning', title: 'Couldn’t check for updates', message: 'Couldn’t check for updates.', detail: String(err && err.message || err).slice(0, 300) }); manualCheck = false; });
   autoUpdater.on('update-downloaded', async (info) => {
-    manualCheck = false;
+    downloaded = info.version;
+    // Help → Check for updates: install straight away, no questions
+    if (manualCheck) { manualCheck = false; return installNow(); }
     const r = await dialog.showMessageBox(main, {
       type: 'info', title: 'Update ready', message: `Plate Builder ${info.version} is ready.`,
       detail: 'Restart now to use it, or it will be installed next time you close Plate Builder.',
       buttons: ['Restart now', 'Later'], defaultId: 0, cancelId: 1,
     });
-    if (r.response === 0) setImmediate(() => autoUpdater.quitAndInstall());
+    if (r.response === 0) installNow();
   });
   const check = () => { autoUpdater.checkForUpdates().catch(() => {}); };
   setTimeout(check, 5000);
@@ -239,7 +243,8 @@ function setUpUpdates() {
 }
 function checkForUpdatesNow() {
   if (DEV) return dialog.showMessageBox(main, { type: 'info', message: 'Updates only work in the installed app.' });
-  manualCheck = true; autoUpdater.checkForUpdates().catch(() => {});
+  if (downloaded) return installNow(); // already downloaded in the background
+  manualCheck = true; status('Checking for updates…'); autoUpdater.checkForUpdates().catch(() => {});
 }
 
 
