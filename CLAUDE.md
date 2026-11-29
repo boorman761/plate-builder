@@ -39,6 +39,9 @@ Read README.md for the layout. This file holds what was learned the hard way.
 - .scad files and zips holding .scad open in Customise; "Make several" builds one copy per line (e.g. names). On the PC, fonts a model names are fetched from Windows (pbDesktopFont) and the build reruns.
 - The app sets data-pb-zips, so add-on ≥2.2 leaves zips for the app to open; older add-ons still unpack them.
 
+## Sizes
+- autoFit (in computeLayout): a model bigger than the bed (12 mm margin, turning allowed if "rotate" is on) or taller than the printer is shrunk to the largest whole % that fits (e.autoScaled), and goes back to 100% on a bigger printer. A size picked by hand (e.scaleManual) is never changed. Test: tests/web/ui_fit.js.
+
 ## Printer API (Flashforge, port 8898)
 - POST /detail {serialNumber, checkCode} → status, name, matlStationInfo.slotInfos.
 - POST /uploadGcode multipart (gcodeFile) with headers serialNumber, checkCode, fileSize, printNow, levelingBeforePrint, flowCalibration, timeLapseVideo, useMatlStation, gcodeToolCnt, materialMappings (base64 JSON of {toolId, slotId, materialName, toolMaterialColor, slotMaterialColor}); no firstLayerInspection header for Creator 5. Mappings only apply to .3mf uploads on Creator 5.

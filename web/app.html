@@ -1035,7 +1035,7 @@ __CORE__
           <div class="made">${madeLine(src)}</div>
           <div class="ctl"><div style="grid-column:1/-1">${plateSel}</div><span class="m">Copies</span>
             ${e.personal ? `<span class="m"><b>${e.copies}</b> (one per name)</span>` : `<span class="stepper"><button data-dec="${i}" aria-label="Fewer">−</button><span>${e.copies}</span><button data-inc="${i}" aria-label="More">+</button></span>`}
-            <span class="sizes"><span class="m">Size</span><select data-scale="${i}" aria-label="Size">${[50, 60, 70, 75, 80, 90, 100, 110, 120, 125, 150, 175, 200].map((v) => `<option value="${v}" ${+e.scale === v ? 'selected' : ''}>${v}%</option>`).join('')}</select></span>
+            <span class="sizes"><span class="m">Size</span><select data-scale="${i}" aria-label="Size">${[...new Set([50, 60, 70, 75, 80, 90, 100, 110, 120, 125, 150, 175, 200, +e.scale])].sort((a, b) => a - b).map((v) => `<option value="${v}" ${+e.scale === v ? 'selected' : ''}>${v}%${e.autoScaled && +e.scale === v ? ' (shrunk to fit)' : ''}</option>`).join('')}</select></span>
             ${e.personal ? '' : `<button class="btn small" data-fill="${i}">Fill plate</button>`}</div>
           ${e.text ? personalPanel(e, i) : `<label class="addname"><input type="checkbox" data-addname="${i}"> Add a name</label>`}
           ${extrasPanel(e, i)}
@@ -1050,7 +1050,7 @@ __CORE__
     if (t.dataset.dec) S.entries[+t.dataset.dec].copies = Math.max(1, S.entries[+t.dataset.dec].copies - 1);
     refresh();
   };
-  $('files').onchange = (ev) => { const t = ev.target; if (t.dataset.scale) { S.entries[+t.dataset.scale].scale = +t.value; refresh(); return; } if (t.dataset.plate) { S.entries[+t.dataset.plate].plate = t.value === 'all' ? 'all' : +t.value; autoSlots(true); refresh(); } };
+  $('files').onchange = (ev) => { const t = ev.target; if (t.dataset.scale) { const e = S.entries[+t.dataset.scale]; e.scale = +t.value; e.scaleManual = true; e.autoScaled = false; refresh(); return; } if (t.dataset.plate) { S.entries[+t.dataset.plate].plate = t.value === 'all' ? 'all' : +t.value; autoSlots(true); refresh(); } };
 
   // Most copies of one model that still fit on one plate alongside everything else.
   function fillPlate(i) {
@@ -1213,9 +1213,30 @@ __CORE__
     const renum = {}; used.forEach((s, i) => { renum[s] = i + 1; });
     return { slots: used.map((s) => S.slots[s - 1]), renum };
   }
+  // Models too big for the bed are shrunk to fit (unless the size has been picked by hand), and grow back
+  // if a bigger printer is chosen.
+  function autoFit(p, b) {
+    const W = b.x1 - b.x0 - 12, H = b.y1 - b.y0 - 12, Z = +p.height || Infinity, rot = $('rotate').checked;
+    for (const e of S.entries) {
+      if (e.scaleManual) continue;
+      let f = 1;
+      for (const it of FF.selectedItems(e)) {
+        const bb = FF.bboxOf(e.src, it.oid, it.T); if (!isFinite(bb.x0)) continue;
+        const w = bb.x1 - bb.x0, h = bb.y1 - bb.y0, z = bb.z1 - bb.z0;
+        let g = Math.min(W / w, H / h); if (rot) g = Math.max(g, Math.min(W / h, H / w));
+        f = Math.min(f, g, Z / z);
+      }
+      const want = f < 1 ? Math.max(5, Math.floor(f * 100)) : 100;
+      if (want !== e.scale && (want < 100 || e.autoScaled)) {
+        e.scale = want; e.autoScaled = want < 100; S.sizesChanged = true;
+        if (want < 100) setStatus(`“${e.src.title}” was too big for the ${p.model || 'printer'}'s bed, so it's been shrunk to ${want}%. Change its size to undo this.`, 'ok');
+      }
+    }
+  }
   function computeLayout() {
     const p = printer(), b = bedOf(p);
     if (!S.entries.length) { S.layout = null; return; }
+    autoFit(p, b);
     const { slots } = compactSlots();
     const proc = p.keep ? (p.base ? p.base.src.project : {}) : FF.preset(PROFILES, 'process', $('process').value) || {};
     let tower = null;
@@ -1460,6 +1481,7 @@ __CORE__
     if (!S.rows) autoSlots(true);
     renderColours();
     if (!keepLayout || !S.layout) computeLayout();
+    if (S.sizesChanged) { S.sizesChanged = false; renderFiles(); } // a model was shrunk to fit the bed
     renderLayoutInfo(); drawBed();
     $('go').disabled = !S.entries.length || !(S.layout && S.layout.placements.length);
     $('slice').disabled = $('go').disabled || printer().keep;

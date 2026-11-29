@@ -18,3 +18,5 @@ prism([[-40, -46], [40, -46], [40, -17], [-40, -17]], 0, 2); // filled lower par
 write('frame.stl');
 prism([[-40, -15], [40, -15], [40, 15], [-40, 15]], 0, 3);
 write('plain-tag.stl');
+prism([[-150, -60], [150, -60], [150, 60], [-150, 60]], 0, 10); // 300 x 120 mm: too big for a 220 mm bed
+write('too-big.stl');
