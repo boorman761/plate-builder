@@ -24,6 +24,7 @@ const SITES = [
   ['MyMiniFactory', 'https://www.myminifactory.com/'],
   ['Thangs', 'https://thangs.com/'],
   ['Creative Fabrica', 'https://www.creativefabrica.com/3d-models/'],
+  ['VoxelShare (Flashforge)', 'https://www.voxelshare.com/en/home'],
 ];
 
 // ---------- settings ----------

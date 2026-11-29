@@ -43,6 +43,7 @@ Read README.md for the layout. This file holds what was learned the hard way.
 - Web pages can't reach the printer, open MakerWorld in a frame (it blocks it), or intercept downloads. The Userscripts add-on does what's possible: a button on model sites, printer requests, zips.
 - Safari only opens a new tab straight after a tap, so the add-on asks for one more tap ("Open in Plate Builder").
 - Creative Fabrica, MyMiniFactory and Thangs download through their own scripts: download normally, then pick the zip in Add files.
+- VoxelShare (Flashforge's model site, voxelshare.com, a Nuxt app) is matched but only has the generic link catcher: our web tools are refused by its robots.txt, so it hasn't been studied. Don't scrape it from this session; work from Phil's screenshots or his own browser. On the PC, Find models and the Downloads watcher catch its downloads whatever it does.
 
 ## Desktop app
 - Serves dist/web over app://plate-builder so module workers and WebAssembly work.
