@@ -936,6 +936,139 @@ ${parts.map((p, i) => `    <part id="${i + 1}" subtype="normal_part">
     return { box, maxWidth: Math.max(room, box.x1 - box.x0), axes: ax };
   }
 
-  return { projectFromMeshes, paintHex, textParts, textFit, fromTextAxes, readAny, readStl, buildProject, buildKeepProject, mul, vertsOf, trisOf, partInfo, solidLeaves, estimate, readSource, usedFilaments, selectedItems, layout, build, matchFilament, preset, normColour, lum, walkPaint, bboxOf };
+  // ---------- adding a name to a model that has none ----------
+  // Looks at the object from above and finds where a name fits best: inside the biggest opening of an open frame
+  // (a bauble outline, say), sized to touch the frame, or else on the flat top. aspect = name width / height.
+  function namePlacement(src, oid, aspect) {
+    const leaves = solidLeaves(src, oid);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, zLo = Infinity, zHi = -Infinity;
+    const world = leaves.map((l) => { const v = vertsOf(src, l), M = l.M, P = new Float64Array(v.length);
+      for (let i = 0; i < v.length; i += 3) { const x = v[i], y = v[i + 1], z = v[i + 2];
+        const X = P[i] = x * M[0] + y * M[3] + z * M[6] + M[9], Y = P[i + 1] = x * M[1] + y * M[4] + z * M[7] + M[10], Z = P[i + 2] = x * M[2] + y * M[5] + z * M[8] + M[11];
+        if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y; if (Z < zLo) zLo = Z; if (Z > zHi) zHi = Z; }
+      return { P, idx: trisOf(src, l).idx }; });
+    const res = Math.max(x1 - x0, y1 - y0) / 220, W = Math.ceil((x1 - x0) / res) + 3, H = Math.ceil((y1 - y0) / res) + 3;
+    const solid = new Uint8Array(W * H), top = new Float32Array(W * H).fill(-Infinity);
+    const gx = (X) => (X - x0) / res + 1, gy = (Y) => (Y - y0) / res + 1;
+    for (const { P, idx } of world) for (let t = 0; t < idx.length; t += 3) { // fill every triangle seen from above
+      const a = idx[t] * 3, b = idx[t + 1] * 3, c = idx[t + 2] * 3;
+      const ax = gx(P[a]), ay = gy(P[a + 1]), bx = gx(P[b]), by = gy(P[b + 1]), cx = gx(P[c]), cy = gy(P[c + 1]);
+      const d = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax); if (Math.abs(d) < 1e-9) continue;
+      const zt = Math.max(P[a + 2], P[b + 2], P[c + 2]);
+      for (let y = Math.max(0, Math.floor(Math.min(ay, by, cy))); y <= Math.min(H - 1, Math.ceil(Math.max(ay, by, cy))); y++)
+        for (let x = Math.max(0, Math.floor(Math.min(ax, bx, cx))); x <= Math.min(W - 1, Math.ceil(Math.max(ax, bx, cx))); x++) {
+          const px = x + 0.5, py = y + 0.5;
+          const w1 = ((bx - px) * (cy - py) - (by - py) * (cx - px)) / d, w2 = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) / d, w3 = 1 - w1 - w2;
+          if (w1 >= -0.02 && w2 >= -0.02 && w3 >= -0.02) { const k = y * W + x; solid[k] = 1; if (zt > top[k]) top[k] = zt; }
+        }
+    }
+    // openings: empty cells that can't be reached from the edge
+    const lab = new Int32Array(W * H), stack = []; let n = 1; const sizes = [0];
+    const flood = (s, id) => { stack.push(s); lab[s] = id; let c = 0; while (stack.length) { const k = stack.pop(); c++; const x = k % W, y = (k / W) | 0;
+      for (const q of [x > 0 ? k - 1 : -1, x < W - 1 ? k + 1 : -1, y > 0 ? k - W : -1, y < H - 1 ? k + W : -1]) if (q >= 0 && !solid[q] && !lab[q]) { lab[q] = id; stack.push(q); } } return c; };
+    flood(0, -1);
+    for (let k = 0; k < W * H; k++) if (!solid[k] && !lab[k]) { sizes.push(flood(k, ++n - 1)); }
+    let solidCount = 0; for (let k = 0; k < W * H; k++) solidCount += solid[k];
+    let best = 0; for (let i = 1; i < sizes.length; i++) if (sizes[i] > (sizes[best] || 0)) best = i;
+    const hole = best && sizes[best] > 0.12 * (solidCount + sizes[best]);
+    let region;
+    if (hole) region = (k) => lab[k] === best;
+    else { let tmax = -Infinity; for (let k = 0; k < W * H; k++) if (top[k] > tmax) tmax = top[k]; region = (k) => solid[k] && top[k] > tmax - 0.3; }
+    const cells = []; for (let k = 0; k < W * H; k++) if (region(k)) cells.push((k % W) + 0.5, ((k / W) | 0) + 0.5);
+    // the biggest name-shaped rectangle in that region, at the best angle
+    let fit = null;
+    for (let deg = -60; deg <= 60; deg += 3) {
+      const r = deg * Math.PI / 180, co = Math.cos(r), si = Math.sin(r);
+      let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity; const uv = new Float64Array(cells.length);
+      for (let i = 0; i < cells.length; i += 2) { const u = cells[i] * co + cells[i + 1] * si, v = -cells[i] * si + cells[i + 1] * co; uv[i] = u; uv[i + 1] = v; if (u < u0) u0 = u; if (u > u1) u1 = u; if (v < v0) v0 = v; if (v > v1) v1 = v; }
+      const GW = Math.ceil(u1 - u0) + 2, GH = Math.ceil(v1 - v0) + 2, g = new Uint8Array(GW * GH);
+      for (let i = 0; i < uv.length; i += 2) { const gu = Math.floor(uv[i] - u0), gv = Math.floor(uv[i + 1] - v0);
+        for (const [du, dv] of [[0, 0], [1, 0], [0, 1], [1, 1]]) if (gu + du < GW && gv + dv < GH) g[(gv + dv) * GW + gu + du] = 1; } // close rounding gaps
+      for (let i = 0; i < uv.length; i += 2) { const gu = Math.floor(uv[i] - u0), gv = Math.floor(uv[i + 1] - v0); g[gv * GW + gu] |= 2; }
+      const S = new Int32Array((GW + 1) * (GH + 1));
+      for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) S[(y + 1) * (GW + 1) + x + 1] = (g[y * GW + x] & 2 ? 1 : 0) + S[y * (GW + 1) + x + 1] + S[(y + 1) * (GW + 1) + x] - S[y * (GW + 1) + x];
+      const full = (x, y, w, h) => S[(y + h) * (GW + 1) + x + w] - S[y * (GW + 1) + x + w] - S[(y + h) * (GW + 1) + x] + S[y * (GW + 1) + x] === w * h;
+      const fits = (h) => { const w = Math.ceil(h * aspect); if (w > GW || h > GH) return null;
+        let pos = null, bestD = Infinity; const mx = GW / 2, my = GH / 2;
+        for (let y = 0; y + h <= GH; y++) for (let x = 0; x + w <= GW; x++) if (full(x, y, w, h)) { const d = Math.hypot(x + w / 2 - mx, y + h / 2 - my); if (d < bestD) { bestD = d; pos = [x, y]; } }
+        return pos; };
+      let lo = 1, hi = GH, at = null;
+      while (lo <= hi) { const mid = (lo + hi) >> 1, p = fits(mid); if (p) { at = { h: mid, p }; lo = mid + 1; } else hi = mid - 1; }
+      if (!at) continue;
+      const score = at.h * (1 - Math.abs(deg) / 600);
+      if (!fit || score > fit.score) {
+        const w = Math.ceil(at.h * aspect), cu = at.p[0] + w / 2 + u0, cv = at.p[1] + at.h / 2 + v0;
+        const gxc = cu * co - cv * si, gyc = cu * si + cv * co;
+        fit = { score, deg, h: at.h * res, w: w * res, cx: (gxc - 1) * res + x0, cy: (gyc - 1) * res + y0 };
+      }
+    }
+    if (!fit) return null;
+    let tmax = -Infinity; for (let k = 0; k < W * H; k++) if (top[k] > tmax) tmax = top[k];
+    // in a frame, how far below the name the frame is, so the name can be lowered to stand on it
+    let drop = 0;
+    if (hole) {
+      const r = fit.deg * Math.PI / 180, ux = -Math.sin(r), uy = Math.cos(r), ax = Math.cos(r), ay = Math.sin(r);
+      const isSolid = (X, Y) => { const x = Math.floor(gx(X)), y = Math.floor(gy(Y)); return x >= 0 && y >= 0 && x < W && y < H && solid[y * W + x]; };
+      drop = Infinity;
+      for (let t = -fit.w * 0.4; t <= fit.w * 0.4; t += res) {
+        const bx = fit.cx - ux * fit.h / 2 + ax * t, by = fit.cy - uy * fit.h / 2 + ay * t;
+        for (let d = 0; d < fit.h; d += res / 2) if (isSolid(bx - ux * d, by - uy * d)) { drop = Math.min(drop, d); break; }
+      }
+      if (!isFinite(drop)) drop = 0;
+    }
+    return { mode: hole ? 'frame' : 'top', angle: fit.deg, cx: fit.cx, cy: fit.cy, w: fit.w, h: fit.h, drop, z0: hole ? zLo : tmax - 0.2, z1: hole ? zHi : tmax + 1 };
+  }
+  // Adds a Bambu-style text part (editable in Bambu Studio) to object oid. mesh is in the part's own coordinates
+  // (x across, y up, z depth); M places it in the object.
+  function addNamePart(src, oid, { mesh, M, text, font, extruder }) {
+    const main = src.models.get(src.mainPath), o = main && main.objects.get(oid); if (!o) throw new Error('can’t find the model');
+    src.nameUndo = src.nameUndo || new Map();
+    if (!src.nameUndo.has(oid)) src.nameUndo.set(oid, { o: { inner: o.inner, comps: o.comps.slice(), hasMesh: o.hasMesh }, block: src.msObjects.get(oid) });
+    else removeNamePart(src, oid, true);
+    const leavesBefore = leavesOf(src, oid);
+    if (o.hasMesh) { // a plain mesh (STL): move it into its own part first
+      const id = 8000 + oid; main.objects.set(id, { id, a: { id: String(id), name: o.a.name || src.title }, inner: o.inner, comps: [], hasMesh: true });
+      const vk = src.mainPath + '|' + oid; if (src.vertCache.has(vk)) src.vertCache.set(src.mainPath + '|' + id, src.vertCache.get(vk));
+      o.comps = [{ path: src.mainPath, objectid: id, T: I.slice() }]; o.inner = ''; o.hasMesh = false;
+    }
+    const path = '3D/Objects/plate_builder_name.model', id = 9000 + oid;
+    if (!src.models.has(path)) src.models.set(path, { objects: new Map() });
+    src.models.get(path).objects.set(id, { id, a: { id: String(id), name: 'Name' }, inner: meshOf(mesh), comps: [], hasMesh: true });
+    o.comps.push({ path, objectid: id, T: M });
+    clearCaches(src);
+    let block = src.msObjects.get(oid);
+    if (!block) { // no settings yet: list the parts that are there
+      const parts = leavesBefore.map((l, i) => `    <part id="${o.comps[i] ? o.comps[i].objectid : l.id}" subtype="normal_part">\n      <metadata key="name" value="${esc(l.obj.a.name || src.title)}"/>\n      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>\n    </part>`);
+      block = `<object id="${oid}">\n    <metadata key="name" value="${esc(src.title)}"/>\n    <metadata key="extruder" value="1"/>\n${parts.join('\n')}\n  </object>`;
+    }
+    const part = `    <part id="${id}" subtype="normal_part">\n      <metadata key="name" value="${esc(text)}"/>\n      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>\n      <metadata key="extruder" value="${extruder}"/>\n      <text_info text="${esc(text)}" font_name="${esc(font)}" font_size="10" thickness="1" bold="0" italic="0" surface_type="0"/>\n    </part>`;
+    src.msObjects.set(oid, block.replace(/\s*<\/object>\s*$/, '\n' + part + '\n  </object>'));
+    src.partCache && src.partCache.delete(oid);
+    return textParts(src).find((t) => t.oid === oid && t.partId === id);
+  }
+  function removeNamePart(src, oid, keepUndo) {
+    const u = src.nameUndo && src.nameUndo.get(oid); if (!u) return;
+    const o = src.models.get(src.mainPath).objects.get(oid); Object.assign(o, { inner: u.o.inner, comps: u.o.comps.slice(), hasMesh: u.o.hasMesh });
+    if (u.block) src.msObjects.set(oid, u.block); else src.msObjects.delete(oid);
+    if (!keepUndo) src.nameUndo.delete(oid);
+    clearCaches(src);
+  }
+  function setNameExtruder(src, oid, extruder) {
+    const block = src.msObjects.get(oid); if (!block) return;
+    src.msObjects.set(oid, block.replace(new RegExp(`(<part id="${9000 + oid}"[\\s\\S]*?<metadata key="extruder" value=")\\d+(")`), `$1${extruder}$2`));
+    src.partCache && src.partCache.delete(oid);
+  }
+  function clearCaches(src) {
+    src.leafCache.clear(); src.partCache && src.partCache.clear(); src.bbCache && src.bbCache.clear();
+    for (const c of [src.vertCache, src.triCache, src.statCache]) if (c) for (const k of [...c.keys()]) if (k.startsWith('3D/Objects/plate_builder_name.model|')) c.delete(k);
+  }
+  function meshOf(m) {
+    const v = [], t = [];
+    for (let i = 0; i < m.verts.length; i += 3) v.push(`<vertex x="${+(+m.verts[i]).toFixed(4)}" y="${+(+m.verts[i + 1]).toFixed(4)}" z="${+(+m.verts[i + 2]).toFixed(4)}"/>`);
+    for (let i = 0; i < m.tris.length; i += 3) t.push(`<triangle v1="${m.tris[i]}" v2="${m.tris[i + 1]}" v3="${m.tris[i + 2]}"/>`);
+    return `<mesh><vertices>${v.join('')}</vertices><triangles>${t.join('')}</triangles></mesh>`;
+  }
+
+  return { projectFromMeshes, paintHex, textParts, textFit, fromTextAxes, namePlacement, addNamePart, removeNamePart, setNameExtruder, readAny, readStl, buildProject, buildKeepProject, mul, vertsOf, trisOf, partInfo, solidLeaves, estimate, readSource, usedFilaments, selectedItems, layout, build, matchFilament, preset, normColour, lum, walkPaint, bboxOf };
 })();
 if (typeof module !== 'undefined') module.exports = FF;

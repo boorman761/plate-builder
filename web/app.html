@@ -102,6 +102,8 @@
   .pers textarea { width: 100%; box-sizing: border-box; min-height: 74px; font: inherit; font-size: 16px; padding: 8px; border: 1px solid var(--line); border-radius: var(--r-s); resize: vertical; }
   .pers .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
   .pers .row select { flex: 1; min-width: 150px; }
+  .addname { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; margin-top: 10px; font-weight: 600; }
+  .addname input { width: 20px; height: 20px; }
   .stepper { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: var(--r-s); overflow: hidden; background: var(--panel); }
   .stepper button { border: 0; background: transparent; color: var(--ink); width: 38px; height: 38px; font-size: 20px; cursor: pointer; }
   .stepper span { min-width: 30px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -621,7 +623,7 @@ __CORE__
   const hasOriginalFont = () => typeof window.pbDesktopFont === 'function';
   function fontChoices(e) {
     const list = [];
-    if (hasOriginalFont() && e.text.font) list.push({ key: 'orig', name: e.text.font + ' (original)' });
+    if (hasOriginalFont() && e.text.font && !e.text.added) list.push({ key: 'orig', name: e.text.font + ' (original)' });
     return list.concat(NAME_FONTS, userFonts);
   }
   async function getFont(e, key) {
@@ -641,14 +643,15 @@ __CORE__
     fontCache.set(ck, font); return font;
   }
   function personalPanel(e, i) {
-    const names = e.personal ? e.personal.names.join('\n') : e.text.text;
+    const names = e.personal ? e.personal.names.join('\n') : e.text.added ? '' : e.text.text;
     const was = e.text.unknown ? 'the old name' : `“${esc(e.text.text)}”`;
-    const fk = e.personal ? e.personal.fontKey : (hasOriginalFont() && e.text.font ? 'orig' : NAME_FONTS[0].key);
+    const fk = e.personal ? e.personal.fontKey : e.text.added ? e.nameFont : (hasOriginalFont() && e.text.font ? 'orig' : NAME_FONTS[0].key);
     return `<div class="pers">
       <label for="names${i}">Names</label>
       <textarea id="names${i}" data-names="${i}" autocapitalize="words" spellcheck="false" placeholder="One name per line">${esc(names)}</textarea>
       <div class="row"><select data-font="${i}" aria-label="Font">${fontChoices(e).map((f) => `<option value="${f.key}" ${f.key === fk ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}<option value="file">Use a font file…</option></select></div>
-      <p class="note">One name per line. Each name makes its own copy, in place of ${was}. Long names are shrunk to fit.${e.text.unknown ? ' This model’s name wasn’t saved as editable text, so new names are sized to fill the old name’s space. Pick a font that looks close.' : ''}</p>
+      ${e.text.added ? `<div class="row"><select data-namecol="${i}" aria-label="Name colour"><option value="same" ${e.text.colour === 'same' ? 'selected' : ''}>Name in the model’s colour</option><option value="second" ${e.text.colour === 'second' ? 'selected' : ''}>Name in a second colour</option></select><button class="btn small" data-unname="${i}">Remove the name</button></div>` : ''}
+      <p class="note">${e.text.added ? `One name per line. Each name makes its own copy. ${e.text.mode === 'frame' ? 'The name stands in the open space of the frame and is joined to it, so it prints as one piece. Joined-up fonts hold together best.' : 'The name is raised 1 mm on the top.'} Long names are shrunk to fit.` : `One name per line. Each name makes its own copy, in place of ${was}. Long names are shrunk to fit.${e.text.unknown ? ' This model’s name wasn’t saved as editable text, so new names are sized to fill the old name’s space. Pick a font that looks close.' : ''}`}</p>
     </div>`;
   }
   async function setPersonal(e, names, fontKey) {
@@ -665,7 +668,7 @@ __CORE__
       job.fontName = fontKey === 'orig' ? e.text.font : fam || ((fontChoices(e).find((f) => f.key === fontKey) || {}).name || '').replace(/\s*\(.*\)$/, '');
       job.geomFor = (name) => {
         if (!geo.has(name)) {
-          let m = TEXT3D.replaceName(font, name, { text: e.text.text, box: fit.box }, { maxWidth: fit.maxWidth, bold: e.text.bold && fontKey === 'orig' });
+          let m = TEXT3D.replaceName(font, name, { text: e.text.refText || e.text.text, box: fit.box }, { maxWidth: fit.maxWidth, bold: e.text.bold && fontKey === 'orig' });
           if (m && fit.axes) m = FF.fromTextAxes(fit.axes, m); // name part with no saved text: back into the part's own axes
           geo.set(name, m && { mesh: m, v: Float32Array.from(m.verts), idx: Uint32Array.from(m.tris), xml: null });
         }
@@ -681,6 +684,58 @@ __CORE__
     if (e.personal === job) setStatus(`${names.length} name${names.length === 1 ? '' : 's'}: ${names.slice(0, 6).join(', ')}${names.length > 6 ? '…' : ''}`, 'ok');
     refresh();
   }
+  // ---------- adding a name to a model without one ----------
+  // Finds the open space in a frame (or the flat top), puts a name there that matches the model's thickness,
+  // and from then on it works like any other name part: one copy per name, any font.
+  const textBox = (font, t) => { const sh = TEXT3D.shapes(TEXT3D.outlines(font, t, 100), 0); let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity; for (const s of sh) for (const [x, y] of s.outer) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } return { x0, x1, y0, y1 }; };
+  async function addName(e) {
+    setStatus('Finding a place for the name…');
+    await loadTextEngine();
+    const oid = e.src.items[0].oid, first = 'Name';
+    let key = 'pacifico', font = await getFont(e, key), nb = textBox(font, first);
+    let pl = FF.namePlacement(e.src, oid, (nb.x1 - nb.x0) / (nb.y1 - nb.y0));
+    if (pl && pl.mode === 'top') { key = 'lilita'; font = await getFont(e, key); nb = textBox(font, first); pl = FF.namePlacement(e.src, oid, (nb.x1 - nb.x0) / (nb.y1 - nb.y0)); }
+    if (!pl) { setStatus('Couldn’t find room for a name on this model.', 'err'); refresh(); return; }
+    if (pl.mode === 'top') { pl.w *= 0.78; pl.h *= 0.78; } // leave a border round a name on top
+    const ref = 'Hd', rb = textBox(font, ref), k = pl.h / (nb.y1 - nb.y0);
+    // letter size from the space found; in a frame the name stands on the frame (baseline just into it)
+    const base = pl.mode === 'frame' ? -pl.h / 2 - pl.drop - 0.6 : -pl.h / 2 - nb.y0 * k;
+    const box = { x0: -pl.w / 2, x1: pl.w / 2, y0: base + rb.y0 * k, y1: base + rb.y1 * k, z0: pl.z0, z1: pl.z1 };
+    const mesh = TEXT3D.replaceName(font, first, { text: ref, box }, {});
+    const r = pl.angle * Math.PI / 180, M = [Math.cos(r), Math.sin(r), 0, -Math.sin(r), Math.cos(r), 0, 0, 0, 1, pl.cx, pl.cy, 0];
+    const colour = pl.mode === 'frame' ? 'same' : 'second';
+    const tp = FF.addNamePart(e.src, oid, { mesh, M, text: first, font: font.getEnglishName('fontFamily') || 'Pacifico', extruder: 1 });
+    e.text = Object.assign(tp, { added: true, refText: ref, mode: pl.mode, colour: 'same', oid });
+    e.textFit = { box, maxWidth: pl.w * (pl.mode === 'frame' ? 1.06 : 1) };
+    e.nameFont = key;
+    if (colour === 'second') nameColour(e, 'second');
+    imgCache.clear(); filesChanged();
+    setStatus(pl.mode === 'frame' ? 'Added a name in the open space. Type the names you want.' : 'Added a name on top. Type the names you want.', 'ok');
+    setTimeout(() => { const ta = document.querySelector(`[data-names="${S.entries.indexOf(e)}"]`); if (ta) ta.focus(); }, 50);
+  }
+  function nameColour(e, how) {
+    const src = e.src, oid = e.text.oid;
+    const block = src.msObjects.get(oid) || '', objF = +((/key="extruder"\s+value="(\d+)"/.exec(block.split('<part')[0]) || [])[1] || 1);
+    if (how === 'second') {
+      if (!e.addedFil) { const body = (src.filaments[objF - 1] || src.filaments[0] || {}).colour || '#DDDDDD'; src.filaments.push({ colour: FF.lum(body) > 0.5 ? '#1A1A1A' : '#FFFFFF', type: (src.filaments[0] || {}).type || 'PLA', name: '' }); e.addedFil = src.filaments.length; }
+      FF.setNameExtruder(src, oid, e.addedFil);
+    } else {
+      FF.setNameExtruder(src, oid, objF);
+      if (e.addedFil && e.addedFil === src.filaments.length) { src.filaments.pop(); e.addedFil = 0; }
+    }
+    e.text.colour = how;
+  }
+  function removeName(e) {
+    if (e.text && e.text.added) { if (e.addedFil) nameColour(e, 'same'); FF.removeNamePart(e.src, e.text.oid); }
+    e.text = null; e.textFit = null; e.personal = null; e.copies = 1; imgCache.clear(); filesChanged();
+  }
+  $('files').addEventListener('change', (ev) => {
+    const t = ev.target;
+    if (t.dataset.addname) { const e = S.entries[+t.dataset.addname]; if (t.checked) addName(e).catch((err) => { setStatus('Couldn’t add a name: ' + (err.message || err), 'err'); refresh(); }); }
+    if (t.dataset.namecol) { const e = S.entries[+t.dataset.namecol]; nameColour(e, t.value); imgCache.clear(); filesChanged(); }
+  });
+  $('files').addEventListener('click', (ev) => { const t = ev.target.closest('[data-unname]'); if (t) removeName(S.entries[+t.dataset.unname]); });
+
   // everything personalised is ready before building
   const personalReady = () => Promise.all(S.entries.map((e) => e.personal && e.personal.ready).filter(Boolean));
   let namesTimer = null;
@@ -729,7 +784,7 @@ __CORE__
             ${e.personal ? `<span class="m"><b>${e.copies}</b> (one per name)</span>` : `<span class="stepper"><button data-dec="${i}" aria-label="Fewer">−</button><span>${e.copies}</span><button data-inc="${i}" aria-label="More">+</button></span>`}
             <span class="sizes"><span class="m">Size</span><select data-scale="${i}" aria-label="Size">${[50, 60, 70, 75, 80, 90, 100, 110, 120, 125, 150, 175, 200].map((v) => `<option value="${v}" ${+e.scale === v ? 'selected' : ''}>${v}%</option>`).join('')}</select></span>
             ${e.personal ? '' : `<button class="btn small" data-fill="${i}">Fill plate</button>`}</div>
-          ${e.text ? personalPanel(e, i) : ''}
+          ${e.text ? personalPanel(e, i) : `<label class="addname"><input type="checkbox" data-addname="${i}"> Add a name</label>`}
         </div></div>`;
     }).join('');
   }
