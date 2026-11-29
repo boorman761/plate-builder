@@ -83,6 +83,12 @@ const FIX = path.join(ROOT, 'tests', 'fixtures');
     const st = await win.textContent('#status');
     console.log('  status:', st);
     ok('Names: made with the installed original font', /2 names/.test(st));
+    // every font on the PC is in the font list, and one of them can be used
+    const pcOpts = await win.locator('[data-font]').last().locator('optgroup option').evaluateAll((o) => o.map((x) => x.value));
+    console.log('  PC fonts listed:', pcOpts.length);
+    const pick = pcOpts.find((v) => /DejaVu Sans$|Liberation Sans$|Arial$/.test(v)) || pcOpts[0];
+    if (pick) { await win.locator('[data-font]').last().selectOption(pick); await win.waitForTimeout(6000); }
+    ok('Names: a font from the PC used', pcOpts.length > 3 && /2 names/.test(await win.textContent('#status')) && !/Couldn/.test(await win.textContent('#status')));
   }
   // 4e. an OpenSCAD model arriving in Downloads opens in Customise and goes on the plate
   {

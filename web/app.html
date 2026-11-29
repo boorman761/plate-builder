@@ -621,18 +621,30 @@ __CORE__
   const loadScript = (src) => new Promise((res, rej) => { const el = document.createElement('script'); el.src = src; el.onload = res; el.onerror = () => rej(new Error('couldn’t load ' + src)); document.head.appendChild(el); });
   const loadTextEngine = () => textEngine || (textEngine = Promise.all(['opentype.min.js', 'clipper.js', 'earcut.min.js'].map(loadScript)).then(() => loadScript('text3d.js')));
   const hasOriginalFont = () => typeof window.pbDesktopFont === 'function';
+  // on the PC, every font installed in Windows can be used too
+  let pcFonts = [];
+  if (typeof window.pbDesktopFontList === 'function') {
+    setTimeout(() => window.pbDesktopFontList().then((list) => {
+      pcFonts = (list || []).map((f) => ({ key: 'pc:' + f, name: f, pc: true }));
+      for (const f of list || []) if (!SCAD_FONTS.includes(f)) SCAD_FONTS.push(f);
+      if (S.entries.some((e) => e.text)) refresh();
+    }).catch(() => {}), 1500);
+  }
   function fontChoices(e) {
     const list = [];
     if (hasOriginalFont() && e.text.font && !e.text.added) list.push({ key: 'orig', name: e.text.font + ' (original)' });
-    return list.concat(NAME_FONTS, userFonts);
+    return list.concat(NAME_FONTS, userFonts, pcFonts);
   }
+  const fontOptions = (e, fk) => { const opt = (f) => `<option value="${esc(f.key)}" ${f.key === fk ? 'selected' : ''}>${esc(f.name)}</option>`, all = fontChoices(e);
+    return all.filter((f) => !f.pc).map(opt).join('') + (pcFonts.length ? `<optgroup label="Fonts on this PC">${all.filter((f) => f.pc).map(opt).join('')}</optgroup>` : ''); };
   async function getFont(e, key) {
     const ck = key === 'orig' ? 'orig:' + e.text.font : key;
     if (fontCache.has(ck)) return fontCache.get(ck);
     await loadTextEngine();
     let buf;
-    if (key === 'orig') {
-      buf = await window.pbDesktopFont(e.text.font); if (!buf) throw new Error(`The font “${e.text.font}” isn’t on this computer`);
+    if (key === 'orig' || key.startsWith('pc:')) {
+      const fam = key === 'orig' ? e.text.font : key.slice(3);
+      buf = await window.pbDesktopFont(fam); if (!buf) throw new Error(`The font “${fam}” isn’t on this computer`);
       if (!(buf instanceof ArrayBuffer)) buf = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
     }
     else {
@@ -649,7 +661,7 @@ __CORE__
     return `<div class="pers">
       <label for="names${i}">Names</label>
       <textarea id="names${i}" data-names="${i}" autocapitalize="words" spellcheck="false" placeholder="One name per line">${esc(names)}</textarea>
-      <div class="row"><select data-font="${i}" aria-label="Font">${fontChoices(e).map((f) => `<option value="${f.key}" ${f.key === fk ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}<option value="file">Use a font file…</option></select></div>
+      <div class="row"><select data-font="${i}" aria-label="Font">${fontOptions(e, fk)}<option value="file">Use a font file…</option></select></div>
       ${e.text.added ? `<div class="row"><select data-namecol="${i}" aria-label="Name colour"><option value="same" ${e.text.colour === 'same' ? 'selected' : ''}>Name in the model’s colour</option><option value="second" ${e.text.colour === 'second' ? 'selected' : ''}>Name in a second colour</option></select><button class="btn small" data-unname="${i}">Remove the name</button></div>` : ''}
       <p class="note">${e.text.added ? `One name per line. Each name makes its own copy. ${e.text.mode === 'frame' ? 'The name stands in the open space of the frame and is joined to it, so it prints as one piece. Joined-up fonts hold together best.' : 'The name is raised 1 mm on the top.'} Long names are shrunk to fit.` : `One name per line. Each name makes its own copy, in place of ${was}. Long names are shrunk to fit.${e.text.unknown ? ' This model’s name wasn’t saved as editable text, so new names are sized to fill the old name’s space. Pick a font that looks close.' : ''}`}</p>
     </div>`;

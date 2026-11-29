@@ -252,6 +252,7 @@ function checkForUpdatesNow() {
 // ---------- fonts on this computer ----------
 // Personalised names can use the font the designer used (Bambu Studio records its name), if it's installed here.
 let fontIndex = null;
+const fontFamilies = new Set();
 function systemFonts() {
   if (fontIndex) return fontIndex;
   fontIndex = new Map();
@@ -269,6 +270,7 @@ function systemFonts() {
         const buf = fs.readFileSync(f), font = opentype.parse(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), { lowMemory: true });
         const names = ['fontFamily', 'preferredFamily', 'fullName'].map((k) => { try { return font.getEnglishName(k); } catch (e) { return ''; } }).filter(Boolean);
         const sub = (() => { try { return (font.getEnglishName('fontSubfamily') || '').toLowerCase(); } catch (e) { return ''; } })();
+        const fam = names[1] || names[0]; if (fam && !/^(\.|@)/.test(fam)) fontFamilies.add(fam);
         for (const n of names) { const k = n.toLowerCase(); const cur = fontIndex.get(k); const plain = (x) => /^(regular|book|normal|roman)$/.test(x); if (!cur || (plain(sub) && !plain(cur.sub))) fontIndex.set(k, { file: f, sub }); }
       } catch (e) { /* not a font we can read */ }
     }
@@ -276,6 +278,8 @@ function systemFonts() {
   dirs.filter(Boolean).forEach((d) => walk(d, 0));
   return fontIndex;
 }
+// every font family on this PC, for the font lists in the app
+ipcMain.handle('pb-font-list', () => { systemFonts(); return [...fontFamilies].sort((a, b) => a.localeCompare(b)); });
 ipcMain.handle('pb-font', (e, family) => {
   const hit = systemFonts().get(String(family).toLowerCase());
   return hit ? fs.readFileSync(hit.file) : null;

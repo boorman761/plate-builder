@@ -16,6 +16,7 @@ const GM = {
   },
 };
 // fonts installed on this computer, for personalised names in the designer's original font
+contextBridge.exposeInMainWorld('pbDesktopFontList', () => ipcRenderer.invoke('pb-font-list'));
 contextBridge.exposeInMainWorld('pbDesktopFont', (family) => ipcRenderer.invoke('pb-font', String(family || '')));
 const toArrayBuffer = (u8) => u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
 
