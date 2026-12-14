@@ -25,6 +25,8 @@ const SITES = [
   ['Thangs', 'https://thangs.com/'],
   ['Creative Fabrica', 'https://www.creativefabrica.com/3d-models/'],
   ['VoxelShare (Flashforge)', 'https://www.voxelshare.com/en/home'],
+  ['yeggi (search every site)', 'https://m.yeggi.com/'],
+  ['PrintPal (AI from a photo)', 'https://printpal.io/3dgenerator'],
 ];
 
 // ---------- settings ----------

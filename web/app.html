@@ -265,6 +265,10 @@
 
   <section class="block">
     <h2>Find models</h2>
+    <form id="searchAll" class="row" style="margin-bottom:8px" role="search">
+      <input id="searchTerms" type="search" placeholder="Search every model site, e.g. robin ornament" aria-label="Search every model site" style="flex:1">
+      <button class="btn small" type="submit">Search</button>
+    </form>
     <div class="sites">
       <a href="https://makerworld.com/" target="_blank" rel="noopener"><b>MakerWorld</b><span>Tap Send to Plate Builder on a model</span></a>
       <a href="https://www.printables.com/" target="_blank" rel="noopener"><b>Printables</b><span>Use Download, not Slice</span></a>
@@ -276,6 +280,8 @@
       <a href="https://thangs.com/" target="_blank" rel="noopener"><b>Thangs</b><span>Search across many sites</span></a>
       <a href="https://www.creativefabrica.com/" target="_blank" rel="noopener"><b>Creative Fabrica</b><span>3D printing files, STL works here</span></a>
       <a href="https://www.voxelshare.com/en/home" target="_blank" rel="noopener"><b>VoxelShare</b><span>Flashforge’s model site</span></a>
+      <a href="https://m.yeggi.com/" target="_blank" rel="noopener"><b>yeggi</b><span>Searches millions of models on every site</span></a>
+      <a href="https://printpal.io/3dgenerator" target="_blank" rel="noopener"><b>PrintPal</b><span>Makes a model from a photo (AI). Download the STL</span></a>
     </div>
     <p class="note">3MF files keep the designer’s colours and settings. STL files work too, as single-colour shapes. Check each file’s licence before selling prints.</p>
   </section>
@@ -787,6 +793,13 @@ __CORE__
   }
   // older callers
   const setPersonal = (e, names, fontKey) => { e.namesRaw = names.join('\n'); e.fontKey = fontKey; return updateNames(e); };
+
+  // one search across every model site (yeggi), opened in a new tab
+  $('searchAll').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const q = $('searchTerms').value.trim().split(/\s+/).filter(Boolean).map(encodeURIComponent).join('+');
+    if (q) window.open(`https://m.yeggi.com/q/${q}/`, '_blank', 'noopener');
+  });
 
   // ---------- adding a name to a model without one ----------
   // Finds the open space in a frame (or the flat top), puts a name there that matches the model's thickness,
