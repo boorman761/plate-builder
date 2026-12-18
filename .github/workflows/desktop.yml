@@ -51,12 +51,9 @@ jobs:
 
   # The phone app (dist/web) on GitHub Pages: https://boorman761.github.io/plate-builder/
   # (one-time: repo Settings → Pages → Source: GitHub Actions). Free, so no more Netlify deploys.
-  pages:
+  pages-build:
     needs: test
     runs-on: ubuntu-latest
-    continue-on-error: true
-    permissions: { pages: write, id-token: write }
-    environment: { name: github-pages, url: '${{ steps.deploy.outputs.page_url }}' }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -65,6 +62,14 @@ jobs:
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with: { path: dist/web }
+
+  pages:
+    needs: pages-build
+    runs-on: ubuntu-latest
+    permissions: { pages: write, id-token: write }
+    concurrency: { group: pages, cancel-in-progress: false }
+    environment: { name: github-pages, url: '${{ steps.deploy.outputs.page_url }}' }
+    steps:
       - id: deploy
         uses: actions/deploy-pages@v4
 
