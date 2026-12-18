@@ -33,5 +33,5 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 // clicking the toolbar icon opens the Plate Builder app's web page if the app isn't running
 chrome.action.onClicked.addListener(async () => {
   try { const r = await fetch(APP + '/ping', { signal: AbortSignal.timeout(2000) }); if (r.ok) { await fetch(APP + '/show', { method: 'POST' }); return; } } catch (e) {}
-  chrome.tabs.create({ url: 'https://magnificent-salamander-d85b41.netlify.app/' });
+  chrome.tabs.create({ url: 'https://boorman761.github.io/plate-builder/' });
 });

@@ -8,7 +8,7 @@ const fs = require('fs');
   await ctx.route('**/*', async (r) => {
     const u = new URL(r.request().url());
     if (u.pathname.endsWith('jszip.min.js')) return r.fulfill({ body: fs.readFileSync(path.join(__dirname, '../../web/vendor/jszip/jszip.min.js')), contentType: 'text/javascript' });
-    if (u.host === 'magnificent-salamander-d85b41.netlify.app') return r.fulfill({ body: fs.readFileSync(path.join(__dirname, '../../dist/web/index.html')), contentType: 'text/html' });
+    if (u.host === 'magnificent-salamander-d85b41.netlify.app' || u.host === 'boorman761.github.io') return r.fulfill({ body: fs.readFileSync(path.join(__dirname, '../../dist/web/index.html')), contentType: 'text/html' });
     if (u.host === 'makerworld.com' && u.pathname.startsWith('/en/models/')) return r.fulfill({ headers: { 'content-security-policy': "frame-src 'self'" }, contentType: 'text/html', body: `<html><body><h1>Model</h1><script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ props: { pageProps: { design: { id: 3541664, title: 'Shapes test', instances: [{ id: 11, title: 'PLA 0.2', machineName: 'P1S' }, { id: 12, title: 'PETG 0.16', machineName: 'X1C' }] } } } })}</script></body></html>` });
     if (u.host === 'makerworld.com' && /instance\/12\/f3mf/.test(u.pathname)) return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ name: 'Shapes test.3mf', url: 'https://cdn.example.com/f/x.3mf' }) });
     if (u.host === 'cdn.example.com') return r.fulfill({ body: fs.readFileSync(path.join(__dirname, '../fixtures/bambu_real.3mf')), contentType: 'application/octet-stream' });

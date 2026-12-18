@@ -3,7 +3,7 @@
   // Where Plate Builder lives. The add-on follows whichever one you last opened (GitHub Pages or the old Netlify site).
   const PB_HOMES = ['https://boorman761.github.io/plate-builder/', 'https://magnificent-salamander-d85b41.netlify.app/'];
   const homeHere = PB_HOMES.find((h) => location.href.startsWith(h) || location.href === h.replace(/\/$/, ''));
-  let PLATE_BUILDER = PB_HOMES[1], PB_ORIGIN = new URL(PLATE_BUILDER).origin;
+  let PLATE_BUILDER = PB_HOMES[0], PB_ORIGIN = new URL(PLATE_BUILDER).origin;
   const GMx = typeof GM !== 'undefined' ? GM : null;
   if (homeHere) { if (GMx && GMx.setValue) GMx.setValue('pbHome', homeHere).catch(() => {}); }
   else if (GMx && GMx.getValue) GMx.getValue('pbHome', PLATE_BUILDER).then((h) => { if (PB_HOMES.includes(h)) { PLATE_BUILDER = h; PB_ORIGIN = new URL(h).origin; } }).catch(() => {});

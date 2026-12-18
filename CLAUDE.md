@@ -3,9 +3,9 @@
 Read README.md for the layout. This file holds what was learned the hard way.
 
 ## Who uses it and how
-- Phil and his wife. Mainly iPhone: Safari → Plate Builder (Netlify) → share the 3MF to Flash Studio, or send to the printer.
+- Phil and his wife. Mainly iPhone: Safari → Plate Builder (GitHub Pages) → share the 3MF to Flash Studio, or send to the printer.
 - Printers: Creator 5 Pro (main), plus an AD5X and an Adventurer 5M. No logins, no accounts, ever.
-- The phone app is moving from Netlify (deploys cost credits) to GitHub Pages: the workflow's pages job publishes dist/web to https://boorman761.github.io/plate-builder/ on every push (Phil must set Settings → Pages → Source: GitHub Actions once; the job is continue-on-error until then; this session can't change repo settings). Until Phil confirms the move, keep Netlify working: batch web changes and offer the zip. The add-on (2.5+) matches both addresses and remembers the one last opened (GM.setValue 'pbHome'), so Send to Plate Builder opens that one (test: tests/web/ui_home.js). chrome/background.js still opens Netlify when the desktop app isn't running.
+- The phone app lives on GitHub Pages: https://boorman761.github.io/plate-builder/ — the workflow's pages job publishes dist/web on every push to main (free; no more Netlify zips or credits). The old Netlify copy still works but no longer gets updates. The add-on (2.5+) matches both addresses, defaults to GitHub Pages and remembers the one last opened (GM.setValue 'pbHome') (test: tests/web/ui_home.js). Phone data (recent files, favourites, printer IP/check code, loaded slicer settings) is per address.
 - Plain English in the UI, sentence case, no jargon.
 
 ## Formats and profiles

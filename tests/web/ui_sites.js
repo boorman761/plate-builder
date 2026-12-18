@@ -2,7 +2,7 @@ const { chromium } = require(process.env.PLAYWRIGHT || 'playwright');
 const fs = require('fs'), path = require('path');
 const US = fs.readFileSync(path.join(__dirname, '../../dist/addon/Send to Plate Builder.user.js'), 'utf8');
 const JSZ = fs.readFileSync(path.join(__dirname, '../../web/vendor/jszip/jszip.min.js'), 'utf8');
-const PB = 'https://magnificent-salamander-d85b41.netlify.app';
+const PB = 'https://boorman761.github.io'; // Plate Builder is at /plate-builder/ there
 (async () => {
   const b = await chromium.launch({ executablePath: process.env.CHROME || undefined, args: ['--no-sandbox'] });
   const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
@@ -11,7 +11,7 @@ const PB = 'https://magnificent-salamander-d85b41.netlify.app';
   await ctx.route('**/*', async (r) => {
     const req = r.request(), u = new URL(req.url());
     if (u.pathname.endsWith('jszip.min.js')) return r.fulfill({ body: JSZ, contentType: 'text/javascript' });
-    if (u.origin === PB) { const f = path.join(path.join(__dirname, '../../dist/web'), u.pathname === '/' ? 'index.html' : u.pathname); return fs.existsSync(f) ? r.fulfill({ body: fs.readFileSync(f), contentType: f.endsWith('.html') ? 'text/html' : 'text/javascript' }) : r.fulfill({ status: 404, body: '' }); }
+    if (u.origin === PB) { const f = path.join(path.join(__dirname, '../../dist/web'), u.pathname.replace(/^\/plate-builder\//, '/') === '/' ? 'index.html' : u.pathname.replace(/^\/plate-builder\//, '/')); return fs.existsSync(f) ? r.fulfill({ body: fs.readFileSync(f), contentType: f.endsWith('.html') ? 'text/html' : 'text/javascript' }) : r.fulfill({ status: 404, body: '' }); }
     if (u.host === 'www.printables.com') return r.fulfill({ contentType: 'text/html', body: '<html><body><h1>Printables model</h1></body></html>' });
     if (u.host === 'api.printables.com') {
       if (req.method() === 'OPTIONS') return r.fulfill({ status: 204, headers: cors(r) });
