@@ -518,6 +518,9 @@ const FF = (() => {
       }
       if (JSON.stringify(val) !== JSON.stringify(P[k])) { cfg[k] = val; changed.push(k); }
     }
+    // your own saved print setting wins over the model's where you changed something
+    const upEarly = profiles.user && profiles.user.process && profiles.user.process[processName];
+    if (upEarly) for (const k of upEarly.keys) if (changed.includes(k)) { cfg[k] = P[k]; changed.splice(changed.indexOf(k), 1); }
     const n = slots.length;
     // flush volumes (single-nozzle colour changers): estimate from colour lightness
     const mat = [];
@@ -552,13 +555,17 @@ const FF = (() => {
       }
     });
     for (const k of ['support_filament', 'support_interface_filament', 'wall_filament', 'sparse_infill_filament', 'solid_infill_filament']) if (cfg[k] !== undefined) cfg[k] = '0';
-    cfg.print_settings_id = processName;
+    // your own saved settings (from OrcaSlicer / Flash Studio): named as you saved them, based on the Flashforge ones,
+    // with what you changed listed so the slicer shows them as yours
+    const U = profiles.user || { process: {}, filament: {} }, up = U.process && U.process[processName];
+    cfg.print_settings_id = up ? up.name : processName;
     cfg.printer_settings_id = printer.machine;
-    cfg.filament_settings_id = slots.map((s) => s.preset);
-    cfg.inherits_group = Array(n + 2).fill('');
-    cfg.different_settings_to_system = [changed.join(';')].concat(Array(n + 1).fill(''));
+    cfg.filament_settings_id = slots.map((s) => (U.filament && U.filament[s.preset] ? U.filament[s.preset].name : s.preset));
+    cfg.inherits_group = [up ? up.parent : ''].concat(slots.map((s) => (U.filament && U.filament[s.preset] ? U.filament[s.preset].parent : '')), ['']);
+    const procDiff = [...new Set(changed.concat(up ? up.keys : []))];
+    cfg.different_settings_to_system = [procDiff.join(';')].concat(slots.map((s) => (U.filament && U.filament[s.preset] ? U.filament[s.preset].keys.join(';') : '')), ['']);
     cfg.name = 'project_settings'; cfg.from = 'project'; cfg.version = printer.cfgVersion || '2.3.1.0';
-    return { cfg, changed, temps, clamped, authoredOnly: !!authored, kept: changed.map((k) => ({ key: k, value: cfg[k] })) };
+    return { cfg, changed, temps, clamped, authoredOnly: !!authored, kept: changed.map((k) => ({ key: k, value: cfg[k] })), mine: { process: up ? up.name : null, filaments: slots.map((s) => (U.filament && U.filament[s.preset] ? U.filament[s.preset].name : null)) } };
   }
 
 

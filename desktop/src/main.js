@@ -120,6 +120,7 @@ const status = (text, kind) => main && main.webContents.send('pb-status', text, 
 const SLICERS = {
   flash: { name: 'Flash Studio', key: 'flashStudio', env: 'PB_FLASH_STUDIO', exe: /^(flash[ _-]?studio|orca[ _-]?flashforge)[^\\/]*\.exe$/i, dir: /flash|orca/i },
   bambu: { name: 'Bambu Studio', key: 'bambuStudio', env: 'PB_BAMBU_STUDIO', exe: /^bambu[ _-]?studio[^\\/]*\.exe$/i, dir: /bambu/i },
+  orca: { name: 'OrcaSlicer', key: 'orcaSlicer', env: 'PB_ORCA_SLICER', exe: /^orca[ _-]?slicer\.exe$/i, dir: /orca/i },
 };
 let target = 'flash'; // which one the page last asked for
 ipcMain.on('pb-target', (e, t) => { if (SLICERS[t]) target = t; });
@@ -280,6 +281,40 @@ function systemFonts() {
   dirs.filter(Boolean).forEach((d) => walk(d, 0));
   return fontIndex;
 }
+// ---------- your own slicer settings ----------
+// Print and filament settings you've saved in OrcaSlicer or Flash Studio (AppData\Roaming\<app>\user\<id>\process|filament\*.json),
+// so Plate Builder can build plates with them.
+function readUserPresets() {
+  const root = process.env.PB_TEST && process.env.PB_APPDATA || process.env.APPDATA || app.getPath('appData');
+  const out = { sources: [] };
+  let apps = []; try { apps = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && /orca|flash/i.test(d.name)).map((d) => d.name); } catch (e) { return out; }
+  for (const name of apps) {
+    const src = { app: /flash/i.test(name) ? 'Flash Studio' : 'OrcaSlicer', folder: name, process: [], filament: [] };
+    let users = []; try { users = fs.readdirSync(path.join(root, name, 'user'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name); } catch (e) { continue; }
+    for (const u of users) for (const kind of ['process', 'filament']) {
+      const dir = path.join(root, name, 'user', u, kind);
+      let files = []; try { files = fs.readdirSync(dir).filter((f) => /\.json$/i.test(f)); } catch (e) { continue; }
+      for (const f of files) {
+        try { const j = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); if (j && typeof j === 'object' && (j.name || f)) src[kind].push(Object.assign({ name: f.replace(/\.json$/i, '') }, j)); } catch (e) { /* not a preset */ }
+      }
+    }
+    if (src.process.length || src.filament.length) out.sources.push(src);
+  }
+  return out;
+}
+ipcMain.handle('pb-user-presets', () => readUserPresets());
+async function exportUserPresets() {
+  const data = readUserPresets();
+  const n = data.sources.reduce((a, s) => a + s.process.length + s.filament.length, 0);
+  if (!n) return dialog.showMessageBox(main, { type: 'info', title: 'No saved settings', message: 'I couldn’t find any print or filament settings you’ve saved in OrcaSlicer or Flash Studio.', detail: 'Save a setting in OrcaSlicer (the save icon next to the print or filament settings), then try again.' });
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+  const file = path.join(OUT_DIR, 'My slicer settings.pbsettings.json');
+  fs.writeFileSync(file, JSON.stringify(Object.assign({ plateBuilderSettings: 1, saved: new Date().toISOString() }, data)));
+  const r = await dialog.showMessageBox(main, { type: 'info', title: 'Saved for the phone', message: `Saved ${n} setting${n === 1 ? '' : 's'} in “My slicer settings.pbsettings.json”.`,
+    detail: 'Get the file onto your iPhone (OneDrive, iCloud, email or AirDrop), then in Plate Builder on the phone tap Add files and pick it. The phone keeps the settings until you load new ones.', buttons: ['Show the file', 'Close'], defaultId: 0, cancelId: 1 });
+  if (r.response === 0) shell.showItemInFolder(file);
+}
+
 // every font family on this PC, for the font lists in the app
 ipcMain.handle('pb-font-list', () => { systemFonts(); return [...fontFamilies].sort((a, b) => a.localeCompare(b)); });
 ipcMain.handle('pb-font', (e, family) => {
@@ -299,6 +334,8 @@ function startInbox() {
     const send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json', 'access-control-allow-origin': origin || '*' }); res.end(JSON.stringify(obj)); };
     const u = new URL(req.url, 'http://127.0.0.1');
     const fromExtension = /^chrome-extension:\/\/[a-p]{32}$/.test(origin);
+    // Claude's Plate Builder connector: no browser (no Origin header) and the key from claude-link.json
+    if (u.pathname.startsWith('/api/')) return claudeApi(req, res, u, origin);
     // anyone on this PC may ask whether the app is running; only an extension may send it files
     if (!(fromExtension || (req.method === 'GET' && !origin && u.pathname === '/ping'))) return send(403, { ok: false, message: 'not allowed' });
     if (req.method === 'OPTIONS') { res.writeHead(204, { 'access-control-allow-origin': origin, 'access-control-allow-methods': 'GET, POST', 'access-control-allow-headers': 'content-type' }); return res.end(); }
@@ -316,6 +353,52 @@ function startInbox() {
   });
   srv.on('error', (e) => console.error('Chrome button inbox:', e.message));
   srv.listen(INBOX_PORT, '127.0.0.1');
+  writeClaudeLink();
+}
+// ---------- Claude's Plate Builder connector ----------
+// The connector (claude/server/index.js, installed in the Claude app) asks for the same things a person does
+// on the page: what's on the plate, add a file, set names, open in a slicer. It finds the app and its key in
+// claude-link.json in the app's settings folder; only programs on this PC that can read that file get in.
+const LINK_FILE = () => path.join(app.getPath('userData'), 'claude-link.json');
+let linkKey = null;
+function writeClaudeLink() {
+  try {
+    const old = JSON.parse(fs.readFileSync(LINK_FILE(), 'utf8')); if (old && old.key) linkKey = old.key;
+  } catch (e) { /* first time */ }
+  if (!linkKey) linkKey = require('crypto').randomBytes(24).toString('hex');
+  try { fs.writeFileSync(LINK_FILE(), JSON.stringify({ port: INBOX_PORT, key: linkKey, exe: process.execPath, app: process.argv.slice(1).find((a) => !a.startsWith('-')) || '' }), { mode: 0o600 }); } catch (e) { console.error('claude-link', e.message); }
+}
+const API_CALLS = new Set(['status', 'printers', 'setPrinter', 'setPrintProfile', 'setUseMySettings', 'addFile', 'removeModel', 'clearPlate', 'setCopies', 'setSize', 'fillPlate', 'fonts', 'setNames', 'removeName', 'setExtras', 'setColour', 'preview', 'open']);
+function claudeApi(req, res, u, origin) {
+  const send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
+  if (origin || req.method !== 'POST' || !linkKey || req.headers['x-plate-builder-key'] !== linkKey) return send(403, { ok: false, error: 'not allowed' });
+  const fn = u.pathname.slice(5);
+  if (!API_CALLS.has(fn)) return send(404, { ok: false, error: 'unknown call ' + fn });
+  const chunks = []; let size = 0;
+  req.on('data', (c) => { size += c.length; if (size > 300 * 1048576) req.destroy(); else chunks.push(c); });
+  req.on('end', async () => {
+    let args = {}; try { args = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}; } catch (e) { return send(400, { ok: false, error: 'bad JSON' }); }
+    if (!main) createMain();
+    if (main.webContents.isLoading()) await new Promise((r) => main.webContents.once('did-finish-load', () => setTimeout(r, 800)));
+    if (fn === 'open' || fn === 'addFile') { if (main.isMinimized()) main.restore(); main.show(); }
+    try {
+      const result = await main.webContents.executeJavaScript(`(async () => { try { return { ok: true, result: await window.pbApi[${JSON.stringify(fn)}](${JSON.stringify(args)}) }; } catch (e) { return { ok: false, error: String(e && e.message || e) }; } })()`, true);
+      send(200, result);
+    } catch (e) { send(500, { ok: false, error: e.message }); }
+  });
+}
+const MCPB = () => (DEV ? path.join(__dirname, '..', '..', 'dist', 'claude', 'plate-builder.mcpb') : path.join(process.resourcesPath, 'claude', 'plate-builder.mcpb'));
+async function claudeHelp() {
+  const r = await dialog.showMessageBox(main, {
+    type: 'info', title: 'Add Plate Builder to Claude',
+    message: 'Let Claude use Plate Builder: put models on the plate, add names, loops and holes, pick printers and settings, and open the plate in Flash Studio or OrcaSlicer.',
+    detail: '1. Click Add to Claude below. The Claude app opens and offers to install the Plate Builder connector: click Install.\n2. Keep Plate Builder open (Claude can also open it).\n3. In a Claude chat on this PC, ask for example: "Put the bauble from my Downloads on the Creator 5 Pro plate with names Emma and Jack, add a loop, and open it in OrcaSlicer."',
+    buttons: ['Add to Claude', 'Show the file', 'Close'], defaultId: 0, cancelId: 2,
+  });
+  const src = MCPB(); if (!fs.existsSync(src)) return dialog.showErrorBox('Not found', 'The connector file is missing from this copy of Plate Builder.');
+  fs.mkdirSync(OUT_DIR, { recursive: true }); const copy = path.join(OUT_DIR, 'Plate Builder for Claude.mcpb'); fs.copyFileSync(src, copy);
+  if (r.response === 0) { const err = await shell.openPath(copy); if (err) shell.showItemInFolder(copy); }
+  else if (r.response === 1) shell.showItemInFolder(copy);
 }
 async function chromeButtonHelp() {
   const r = await dialog.showMessageBox(main, {
@@ -335,6 +418,9 @@ function buildMenu() {
       { label: 'Open built plates in Flash Studio or Bambu Studio', type: 'checkbox', checked: settings.openInFlashStudio, click: (m) => { settings.openInFlashStudio = m.checked; saveSettings(); } },
       { label: 'Choose Flash Studio…', click: () => chooseSlicer('flash') },
       { label: 'Choose Bambu Studio…', click: () => chooseSlicer('bambu') },
+      { label: 'Choose OrcaSlicer…', click: () => chooseSlicer('orca') },
+      { type: 'separator' },
+      { label: 'Save my slicer settings for the phone…', click: () => exportUserPresets() },
       { type: 'separator' },
       { label: 'Open Downloads folder', click: () => shell.openPath(app.getPath('downloads')) },
       { label: 'Open saved files (Documents\\Plate Builder)', click: () => { fs.mkdirSync(OUT_DIR, { recursive: true }); shell.openPath(OUT_DIR); } },
@@ -354,6 +440,7 @@ function buildMenu() {
     { role: 'windowMenu' },
     { label: 'Help', submenu: [
       { label: 'Add the Chrome button…', click: () => chromeButtonHelp() },
+      { label: 'Add Plate Builder to Claude…', click: () => claudeHelp() },
       { label: 'Check for updates', click: () => checkForUpdatesNow() },
       { label: 'About Plate Builder', click: () => dialog.showMessageBox(main, { type: 'info', title: 'Plate Builder', message: 'Plate Builder ' + app.getVersion() }) },
     ] },

@@ -27,7 +27,14 @@ const FIX = path.join(ROOT, 'tests', 'fixtures');
   fs.writeFileSync(fakeFS, '#!/bin/sh\necho "$1" > ' + JSON.stringify(opened) + '\n'); fs.chmodSync(fakeFS, 0o755);
   const fakeBS = path.join(home, 'bambu-studio.sh'), openedB = path.join(home, 'openedB.txt');
   fs.writeFileSync(fakeBS, '#!/bin/sh\necho "$1" > ' + JSON.stringify(openedB) + '\n'); fs.chmodSync(fakeBS, 0o755);
-  const app = await _electron.launch({ executablePath: process.env.ELECTRON || require('electron'), args: [path.join(ROOT, 'desktop'), '--no-sandbox'], env: { ...process.env, HOME: home, PB_TEST: '1', PB_FLASH_STUDIO: fakeFS, PB_BAMBU_STUDIO: fakeBS, XDG_DOWNLOAD_DIR: path.join(home, 'Downloads') } });
+  const fakeOS = path.join(home, 'orca-slicer.sh'), openedO = path.join(home, 'openedO.txt');
+  fs.writeFileSync(fakeOS, '#!/bin/sh\necho "$1" > ' + JSON.stringify(openedO) + '\n'); fs.chmodSync(fakeOS, 0o755);
+  // settings saved in OrcaSlicer, where Windows keeps them (AppData\Roaming\OrcaSlicer\user\default)
+  const appdata = path.join(home, 'AppData'), uprocess = path.join(appdata, 'OrcaSlicer', 'user', 'default', 'process'), ufil = path.join(appdata, 'OrcaSlicer', 'user', 'default', 'filament');
+  fs.mkdirSync(uprocess, { recursive: true }); fs.mkdirSync(ufil, { recursive: true });
+  fs.writeFileSync(path.join(uprocess, 'Phil strong 0.2.json'), JSON.stringify({ name: 'Phil strong 0.2', inherits: '0.20mm Standard @FF C5', from: 'User', wall_loops: '4' }));
+  fs.writeFileSync(path.join(ufil, 'Phil PLA.json'), JSON.stringify({ name: 'Phil PLA', inherits: 'Flashforge PLA Basic @FF C5P', from: 'User', nozzle_temperature: ['215'] }));
+  const app = await _electron.launch({ executablePath: process.env.ELECTRON || require('electron'), args: [path.join(ROOT, 'desktop'), '--no-sandbox'], env: { ...process.env, HOME: home, PB_TEST: '1', PB_FLASH_STUDIO: fakeFS, PB_BAMBU_STUDIO: fakeBS, PB_ORCA_SLICER: fakeOS, PB_APPDATA: appdata, XDG_DOWNLOAD_DIR: path.join(home, 'Downloads') } });
   const win = await app.firstWindow();
   const errs = []; win.on('pageerror', (e) => errs.push(e.message)); win.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errs.push(m.text()); });
   await win.waitForLoadState('domcontentloaded'); await win.waitForTimeout(1500);
@@ -68,6 +75,14 @@ const FIX = path.join(ROOT, 'tests', 'fixtures');
   console.log('  status:', await win.textContent('#status'));
   await win.selectOption('#model', 'Creator 5 Pro'); await win.waitForTimeout(300);
   ok('Back to Flash Studio label', (await win.textContent('#go')).trim() === 'Open in Flash Studio');
+  // 4c2. your OrcaSlicer settings are read from AppData and picked; the plate opens in OrcaSlicer too
+  ok('Your OrcaSlicer settings listed', /1 print setting and 1 filament setting from OrcaSlicer/.test(await win.textContent('#mineNote')) && /\(yours\)/.test(await win.$eval('#process', (s) => s.options[s.selectedIndex].textContent)));
+  ok('Open in OrcaSlicer button', (await win.textContent('#goOrca')).trim() === 'Open in OrcaSlicer' && !(await win.isDisabled('#goOrca')));
+  await win.click('#goOrca'); await win.waitForTimeout(3000);
+  ok('Opened in OrcaSlicer', fs.existsSync(openedO) && /\.3mf/.test(fs.readFileSync(openedO, 'utf8')));
+  console.log('  status:', await win.textContent('#status'));
+  await win.click('#go'); await win.waitForTimeout(2500);
+  ok('Main button still opens Flash Studio', /Flash Studio/.test(await win.textContent('#status')));
   // 4d. personalised names, in the designer's font from this computer
   {
     const JSZip = require(path.join(ROOT, 'desktop', 'node_modules', 'jszip'));

@@ -3,10 +3,11 @@
   dist/web/     the Plate Builder web app (what goes on Netlify, and what the desktop app shows)
   dist/addon/   the Safari / Tampermonkey add-on, "Send to Plate Builder.user.js"
   dist/chrome/  the Chrome / Edge extension (load unpacked), which sends models to the desktop app
+  dist/claude/  plate-builder.mcpb, the Claude connector for the desktop app (opened from Help → Add Plate Builder to Claude)
 
 Usage: python scripts/build.py
 """
-import os, shutil
+import os, shutil, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 P = lambda *a: os.path.join(ROOT, *a)
@@ -45,4 +46,8 @@ if __name__ == '__main__':
     shutil.rmtree(ch, ignore_errors=True); shutil.copytree(P('chrome'), ch)
     open(os.path.join(ch, 'plate-builder.user.js'), 'w', encoding='utf-8').write(addon)
     shutil.copy(P('web', 'vendor', 'jszip', 'jszip.min.js'), ch)
-    print('Built dist/web, dist/addon and dist/chrome')
+    cl = P('dist', 'claude'); os.makedirs(cl, exist_ok=True)
+    with zipfile.ZipFile(os.path.join(cl, 'plate-builder.mcpb'), 'w', zipfile.ZIP_DEFLATED) as z:
+        for f in ('manifest.json', os.path.join('server', 'index.js')):
+            z.write(P('claude', f), f.replace(os.sep, '/'))
+    print('Built dist/web, dist/addon, dist/chrome and dist/claude')

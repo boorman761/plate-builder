@@ -16,6 +16,7 @@ const GM = {
   },
 };
 // fonts installed on this computer, for personalised names in the designer's original font
+contextBridge.exposeInMainWorld('pbUserPresets', () => ipcRenderer.invoke('pb-user-presets'));
 contextBridge.exposeInMainWorld('pbDesktopFontList', () => ipcRenderer.invoke('pb-font-list'));
 contextBridge.exposeInMainWorld('pbDesktopFont', (family) => ipcRenderer.invoke('pb-font', String(family || '')));
 const toArrayBuffer = (u8) => u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
@@ -30,8 +31,16 @@ window.addEventListener('DOMContentLoaded', () => {
   const target = () => (model && model.value === '__keep' ? 'bambu' : 'flash');
   const label = () => { if (go) go.textContent = target() === 'bambu' ? 'Open in Bambu Studio' : 'Open in Flash Studio'; ipcRenderer.send('pb-target', target()); };
   if (model) model.addEventListener('change', label);
-  if (go) go.addEventListener('click', () => ipcRenderer.send('pb-target', target()), true);
+  if (go) go.addEventListener('click', (ev) => { if (!ev.pbOrca) ipcRenderer.send('pb-target', target()); }, true);
   label();
+  // a second button: the same plate, opened in OrcaSlicer
+  if (go && !document.getElementById('goOrca')) {
+    const orca = go.cloneNode(false); orca.id = 'goOrca'; orca.type = 'button'; orca.textContent = 'Open in OrcaSlicer'; orca.className = 'btn second';
+    go.insertAdjacentElement('afterend', orca);
+    orca.addEventListener('click', () => { ipcRenderer.send('pb-target', 'orca'); const ev = new MouseEvent('click', { bubbles: true, cancelable: true }); ev.pbOrca = true; go.dispatchEvent(ev); });
+    new MutationObserver(() => { orca.disabled = go.disabled; }).observe(go, { attributes: true, attributeFilter: ['disabled'] });
+    orca.disabled = go.disabled;
+  }
   // no website hands files over by message here: they come from the app (Downloads folder, Find models window)
   const bridge = printerBridge(/^$/, GM, JSZip);
   ipcRenderer.on('pb-incoming', (e, files) => {

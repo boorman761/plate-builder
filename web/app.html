@@ -236,7 +236,7 @@
     <h2>Models</h2>
     <div id="files"></div>
     <label class="btn add" for="pick">Add files</label>
-    <input id="pick" type="file" accept=".3mf,.stl,.obj,.scad,.zip,application/zip,model/3mf,model/stl,application/vnd.ms-package.3dmanufacturing-3dmodel+xml,application/sla,application/octet-stream" multiple>
+    <input id="pick" type="file" accept=".3mf,.stl,.obj,.scad,.zip,.json,application/json,application/zip,model/3mf,model/stl,application/vnd.ms-package.3dmanufacturing-3dmodel+xml,application/sla,application/octet-stream" multiple>
     <p class="note">3MF files bring their colours and settings. STL and OBJ files are plain shapes: pick their colour in Colours below. OpenSCAD (.scad) files open in Customise, and zips are opened for you.</p>
     <div id="recent" hidden></div>
       <div id="favs" hidden></div>
@@ -256,6 +256,10 @@
     </div>
     <label class="chk" style="margin-top:8px"><input type="checkbox" id="rotate" checked> Turn parts 90° to fit more</label>
     <label class="chk"><input type="checkbox" id="keepTemps"> Use the model’s nozzle and bed temperatures</label>
+    <div id="mineBox" hidden>
+      <label class="chk"><input type="checkbox" id="useMine" checked> Use my saved slicer settings</label>
+      <p class="note" id="mineNote"></p>
+    </div>
   </section>
 
   <section class="block" id="report" hidden>
@@ -375,15 +379,85 @@ __CORE__
       const want = base ? String(base.src.project.print_settings_id || '').split('@')[0].trim().toLowerCase() : '';
       const lhOf = (n) => +FF.preset(PROFILES, 'process', n).layer_height;
       const rank = (n) => (want && n.split('@')[0].trim().toLowerCase() === want ? 0 : 1);
-      pick = p.processes.slice().sort((a, b) => rank(a) - rank(b) || Math.abs(lhOf(a) - lh) - Math.abs(lhOf(b) - lh) || (/standard|optimal/i.test(b) - /standard|optimal/i.test(a)))[0];
+      pick = p.processes.filter((n) => !isMine('process', n)).sort((a, b) => rank(a) - rank(b) || Math.abs(lhOf(a) - lh) - Math.abs(lhOf(b) - lh) || (/standard|optimal/i.test(b) - /standard|optimal/i.test(a)))[0];
+      pick = mineFor('process', pick, p.processes);
       S.autoProcess = true;
     }
     $('process').value = pick;
   }
   $('process').onchange = () => { S.autoProcess = false; refresh(); };
 
+  // ---------- your own slicer settings (from OrcaSlicer or Flash Studio) ----------
+  // Each saved print or filament setting is added next to the Flashforge one it was based on, for every printer
+  // it fits, as "<name> (yours)". With "Use my saved slicer settings" on, they're picked instead of the plain ones.
+  const USER = PROFILES.user = { process: {}, filament: {} };
+  const PRESET_META = new Set(['name', 'inherits', 'from', 'version', 'setting_id', 'filament_id', 'instantiation', 'base_id', 'user_id', 'updated_time', 'is_custom_defined',
+    'compatible_printers', 'compatible_printers_condition', 'compatible_prints', 'compatible_prints_condition', 'print_settings_id', 'filament_settings_id', 'printer_settings_id', 'inherits_group', 'type']);
+  const baseName = (n) => String(n || '').split('@')[0].trim().toLowerCase();
+  const isMine = (t, n) => !!USER[t][n];
+  const mineOn = () => $('useMine').checked && Object.keys(USER.process).length + Object.keys(USER.filament).length > 0;
+  function applyUserPresets(data) {
+    // take out what was added before
+    for (const t of ['process', 'filament']) for (const k of Object.keys(USER[t])) { delete PROFILES[t][k]; delete USER[t][k]; }
+    for (const p of PROFILES.printers) { p.processes = p.processes.filter((n) => PROFILES.process[n]); p.filaments = p.filaments.filter((n) => PROFILES.filament[n]); }
+    const lists = new Set();
+    for (const src of (data && data.sources) || []) for (const t of ['process', 'filament']) {
+      const byName = new Map((src[t] || []).map((j) => [j.name, j]));
+      for (const j of src[t] || []) {
+        // follow "inherits" through your own settings to the system one, collecting the changes on the way
+        const chain = []; let cur = j, sys = '';
+        for (let guard = 0; cur && guard < 10; guard++) { chain.unshift(cur); const parent = cur.inherits || ''; if (byName.has(parent) && parent !== cur.name) cur = byName.get(parent); else { sys = parent; cur = null; } }
+        const own = Object.assign({}, ...chain.map((c) => Object.fromEntries(Object.entries(c).filter(([k]) => !PRESET_META.has(k)))));
+        const compat = Array.isArray(j.compatible_printers) ? j.compatible_printers : [];
+        for (const p of PROFILES.printers) {
+          const list = t === 'process' ? p.processes : p.filaments; if (!list.length) continue;
+          let parent = sys && PROFILES[t][sys] && list.includes(sys) ? sys : null;
+          if (!parent && compat.includes(p.machine)) {
+            parent = list.find((n) => !isMine(t, n) && baseName(n) === baseName(sys));
+            if (!parent && t === 'filament') parent = FF.matchFilament(PROFILES, Object.assign({}, p, { filaments: list.filter((n) => !isMine(t, n)) }), { type: (own.filament_type || ['PLA'])[0], name: sys || j.name });
+          }
+          if (!parent) continue;
+          const sysP = FF.preset(PROFILES, t, parent), keys = Object.keys(own).filter((k) => sysP[k] !== undefined && Array.isArray(sysP[k]) === Array.isArray(own[k]) && JSON.stringify(sysP[k]) !== JSON.stringify(own[k]));
+          if (!keys.length) continue;
+          const key = `${j.name} (yours) @${parent}`;
+          if (!PROFILES[t][key]) {
+            PROFILES[t][key] = Object.assign({}, PROFILES[t][parent], Object.fromEntries(keys.map((k) => [k, own[k]])));
+            USER[t][key] = { name: j.name, parent, keys, app: src.app };
+          }
+          if (!list.includes(key)) { const at = list.indexOf(parent); list.splice(at + 1, 0, key); lists.add(p.machine); }
+        }
+      }
+    }
+    const np = new Set(Object.values(USER.process).map((u) => u.name)).size, nf = new Set(Object.values(USER.filament).map((u) => u.name)).size;
+    $('mineBox').hidden = !(np + nf);
+    const apps = [...new Set([...Object.values(USER.process), ...Object.values(USER.filament)].map((u) => u.app))].join(' and ');
+    $('mineNote').textContent = np + nf ? `${np} print setting${np === 1 ? '' : 's'} and ${nf} filament setting${nf === 1 ? '' : 's'} from ${apps}. They show as “(yours)” in the lists.` : '';
+    if (S && S.entries) { fillProcesses(); autoSlots(true); refresh(); }
+  }
+  // the plain Flashforge setting, or yours based on it
+  const mineFor = (t, name, list) => { if (!mineOn() || !name || isMine(t, name)) return name; const k = (list || []).find((n) => USER[t][n] && USER[t][n].parent === name); return k || name; };
+  const systemOnly = (p) => Object.assign({}, p, { filaments: p.filaments.filter((n) => !isMine('filament', n)) });
+  const matchFil = (p, row) => mineFor('filament', FF.matchFilament(PROFILES, systemOnly(p), row), p.filaments);
+  $('useMine').checked = store.get('ff.useMine') !== '0';
+  $('useMine').onchange = () => { store.set('ff.useMine', $('useMine').checked ? '1' : '0'); S.autoProcess = true; S.slotEdits = {}; fillProcesses(); autoSlots(true); refresh(); };
+  // the PC app reads them straight from OrcaSlicer / Flash Studio; the phone keeps the last file you loaded
+  setTimeout(async () => {
+    let data = null;
+    if (typeof window.pbUserPresets === 'function') { try { data = await window.pbUserPresets(); } catch (e) {} }
+    if (!data || !data.sources || !data.sources.length) { try { data = JSON.parse(store.get('ff.userPresets') || 'null'); } catch (e) {} }
+    if (data) applyUserPresets(data);
+  }, 0);
+
   // ---------- files ----------
   async function addFile(data, name, remember) {
+    // settings saved from the PC app (File → Save my slicer settings for the phone)
+    if (/\.json$/i.test(name)) {
+      let j = null; try { j = JSON.parse(new TextDecoder().decode(data)); } catch (e) {}
+      if (!j || !j.plateBuilderSettings) { setStatus(`${name} isn't a Plate Builder settings file.`, 'err'); return; }
+      store.set('ff.userPresets', JSON.stringify(j)); applyUserPresets(j);
+      const n = new Set([...Object.values(USER.process), ...Object.values(USER.filament)].map((u) => u.name)).size;
+      setStatus(n ? `Loaded ${n} of your saved slicer settings. They show as “(yours)” in the lists.` : 'None of those saved settings fit the Flashforge printers here.', n ? 'ok' : 'err'); return;
+    }
     // OpenSCAD models go to Customise; zips are opened here
     const head = new Uint8Array(data.slice(0, 4)), isZip = head[0] === 0x50 && head[1] === 0x4b && !/\.3mf$/i.test(name);
     if (/\.scad$/i.test(name)) return addScad(data, name, remember);
@@ -1104,7 +1178,7 @@ __CORE__
     const out = [];
     for (let i = 0; i < n; i++) {
       const s = saved[i] || {};
-      const preset = s.preset && p.filaments.includes(s.preset) ? s.preset : FF.matchFilament(PROFILES, p, { type: 'PLA', name: 'basic' });
+      const preset = s.preset && p.filaments.includes(s.preset) ? s.preset : matchFil(p, { type: 'PLA', name: 'basic' });
       out.push({ colour: s.colour || (S.slots[i] && S.slots[i].colour) || defaults[i % 4], preset });
     }
     return out;
@@ -1132,7 +1206,7 @@ __CORE__
     S.slots = slots.map((x, i) => {
       const prev = S.slotEdits[i + 1] || {};
       const preset = p.keep ? (prev.preset && +prev.preset <= p.baseFils.length ? prev.preset : String(keepMatch(p, x.row)))
-        : prev.preset && p.filaments.includes(prev.preset) ? prev.preset : FF.matchFilament(PROFILES, p, x.row);
+        : prev.preset && p.filaments.includes(prev.preset) ? prev.preset : matchFil(p, x.row);
       return { colour: prev.colour || x.colour, preset, auto: !prev.preset };
     });
     S.rows = rows;
@@ -1200,7 +1274,7 @@ __CORE__
       const n = maxSlots(p), old = getLoaded(p) || [];
       const list = Array.from({ length: n }, (_, i) => {
         const x = r.slots[i]; if (!x || !x.colour) return old[i] || { colour: '#FFFFFF' };
-        return { colour: x.colour.toUpperCase(), preset: FF.matchFilament(PROFILES, p, { type: (x.material || 'PLA').toUpperCase(), name: x.material || 'basic', colour: x.colour }) };
+        return { colour: x.colour.toUpperCase(), preset: matchFil(p, { type: (x.material || 'PLA').toUpperCase(), name: x.material || 'basic', colour: x.colour }) };
       });
       setLoaded(p, list); S.slotEdits = {}; S.manual = {}; autoSlots(true); refresh();
       setStatus(`Read ${r.slots.filter((x) => x && x.colour).length} loaded filaments from ${r.printer || 'the printer'}.`, 'ok');
@@ -1510,7 +1584,7 @@ __CORE__
   function buildArgs() {
     const p = printer(); const { slots, renum } = compactSlots();
     if (p.keep && !p.base) throw new Error('add at least one MakerWorld (Bambu) 3MF to take the settings from');
-    let useSlots = slots.length ? slots : [{ colour: '#FFFFFF', preset: p.keep ? '1' : FF.matchFilament(PROFILES, p, { type: 'PLA' }) }];
+    let useSlots = slots.length ? slots : [{ colour: '#FFFFFF', preset: p.keep ? '1' : matchFil(p, { type: 'PLA' }) }];
     if (p.keep) useSlots = useSlots.map((s) => ({ colour: s.colour, baseIdx: +s.preset || 1 }));
     const slotOf = (ei, f) => Math.min(renum[S.assign[S.entries[ei].id + '|' + f]] || 1, useSlots.length);
     // which model filament each slot came from (for its temperatures and the report)
@@ -1878,6 +1952,106 @@ __CORE__
     </div>`;
     box.hidden = false;
   }
+  // ---------- for Claude (the PC app's Claude connector calls these) ----------
+  // Plain functions taking and returning plain data, so the same steps a person takes can be asked for in words.
+  const apiEntry = (i) => { const e = S.entries[+i]; if (!e) throw new Error(`there's no model ${+i + 1} on the plate (there ${S.entries.length === 1 ? 'is 1' : 'are ' + S.entries.length})`); return e; };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  function apiModel(e, i) {
+    return { number: i + 1, title: e.src.title, file: e.src.fileName, copies: e.copies, sizePercent: +e.scale, shrunkToFit: !!e.autoScaled,
+      plate: e.plate, parts: FF.selectedItems(e).length,
+      name: e.text ? { added: !!e.text.added, original: e.text.added ? null : e.text.text, names: e.personal ? e.personal.names : [], font: (fontChoices(e).find((f) => f.key === (e.fontKey || e.nameFont)) || {}).name || null, options: e.nameOpts || null } : null,
+      canAddName: !e.text, extras: e.extras || null };
+  }
+  window.pbApi = {
+    status() {
+      const p = printer(), b = bedOf(p), L = S.layout;
+      return { printer: p.keep ? 'Bambu (keep original settings)' : p.model, nozzle: p.nozzle, bedMm: [Math.round(b.x1 - b.x0), Math.round(b.y1 - b.y0)], maxColours: maxSlots(p),
+        printProfile: ($('process').selectedOptions[0] || {}).textContent || '', useMySettings: mineOn(),
+        mySettings: { print: [...new Set(Object.values(USER.process).map((u) => u.name))], filament: [...new Set(Object.values(USER.filament).map((u) => u.name))] },
+        models: S.entries.map(apiModel),
+        colours: (S.slots || []).map((s, i) => ({ slot: i + 1, colour: s.colour, filament: String(s.preset || '').replace(/\s*@.*$/, '') })),
+        plates: L ? L.plateCount : 0, partsPlaced: L ? L.placements.length : 0, leftOut: L ? L.tooBig.length : 0,
+        layoutMessage: $('layoutMsg').textContent.trim(), lastMessage: $('status').textContent.trim() };
+    },
+    printers() {
+      const p = printer();
+      return { printers: [...new Set(PROFILES.printers.map((x) => x.model))], nozzles: PROFILES.printers.filter((x) => x.model === p.model).map((x) => x.nozzle),
+        printProfiles: [...$('process').options].map((o) => o.textContent), filaments: (p.filaments || []).map((f) => f.replace(/\s*@.*$/, '')) };
+    },
+    setPrinter({ printer: name, nozzle }) {
+      const opts = [...$('model').options], want = String(name || '').toLowerCase().replace(/\s+/g, ' ').trim();
+      const o = opts.find((x) => x.textContent.toLowerCase() === want) || opts.find((x) => x.textContent.toLowerCase().includes(want)) || (/bambu/.test(want) ? opts.find((x) => x.value === KEEP) : null);
+      if (!o) throw new Error(`unknown printer "${name}". Printers: ${opts.map((x) => x.textContent).join(', ')}`);
+      $('model').value = o.value; fillNozzles();
+      if (nozzle) { const n = [...$('nozzle').options].find((x) => parseFloat(x.textContent) === parseFloat(nozzle)); if (!n) throw new Error(`no ${nozzle} mm nozzle for ${o.textContent}`); $('nozzle').value = n.value; }
+      printerChanged(); return this.status();
+    },
+    setPrintProfile({ name }) {
+      const want = String(name || '').toLowerCase(), opts = [...$('process').options];
+      const o = opts.find((x) => x.textContent.toLowerCase() === want) || opts.find((x) => x.textContent.toLowerCase().includes(want));
+      if (!o) throw new Error(`no print profile like "${name}". Choices: ${opts.map((x) => x.textContent).join(', ')}`);
+      $('process').value = o.value; S.autoProcess = false; refresh(); return this.status();
+    },
+    setUseMySettings({ on }) { $('useMine').checked = !!on; $('useMine').onchange(); return this.status(); },
+    async addFile({ name, base64 }) {
+      const bin = atob(base64), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      const before = S.entries.length;
+      await addFile(u8.buffer, name, true); filesChanged(); await sleep(300);
+      return { added: S.entries.length - before, message: $('status').textContent.trim(), ...this.status() };
+    },
+    removeModel({ number }) { apiEntry(number - 1); S.entries.splice(number - 1, 1); filesChanged(); return this.status(); },
+    clearPlate() { S.entries.length = 0; filesChanged(); return this.status(); },
+    setCopies({ number, copies }) { const e = apiEntry(number - 1); if (e.personal) throw new Error('this model makes one copy per name: change the names instead'); e.copies = Math.max(1, Math.min(200, Math.round(copies))); refresh(); return this.status(); },
+    setSize({ number, percent }) { const e = apiEntry(number - 1); e.scale = Math.max(5, Math.min(400, Math.round(percent))); e.scaleManual = true; e.autoScaled = false; refresh(); return this.status(); },
+    fillPlate({ number }) { apiEntry(number - 1); const b = document.querySelector(`[data-fill="${number - 1}"]`); if (b) b.click(); return this.status(); },
+    fonts() { const e = S.entries.find((x) => x.text) || { text: { font: '' } }; return { fonts: fontChoices(e).map((f) => f.name) }; },
+    async setNames({ number, names, font, options, addIfMissing = true }) {
+      const e = apiEntry(number - 1);
+      if (!e.text) { if (!addIfMissing) throw new Error('this model has no name part; use addIfMissing'); await addName(e); }
+      if (!e.text) throw new Error($('status').textContent.trim() || 'couldn’t add a name to this model');
+      if (font) {
+        const want = String(font).toLowerCase(), list = fontChoices(e);
+        const f = list.find((x) => x.name.toLowerCase() === want) || list.find((x) => x.name.toLowerCase().includes(want));
+        if (!f) throw new Error(`no font like "${font}". Some choices: ${list.slice(0, 15).map((x) => x.name).join(', ')}`);
+        e.fontKey = f.key;
+      }
+      if (options) { const o = opts(e); for (const [k, v] of Object.entries(options)) if (k in NAME_DEFAULTS) o[k] = v; if ('style' in options) applyStyle(e); }
+      if (names) e.namesRaw = (Array.isArray(names) ? names : String(names).split('\n')).join('\n');
+      await updateNames(e); if (e.personal) await e.personal.ready;
+      return { message: $('status').textContent.trim(), model: apiModel(e, number - 1) };
+    },
+    removeName({ number }) { const e = apiEntry(number - 1); removeName(e); return this.status(); },
+    async setExtras({ number, loop, hole, magnet, back }) {
+      const e = apiEntry(number - 1), x = extras(e), msgs = [];
+      for (const [k, v] of Object.entries({ loop, hole, magnet, back })) {
+        if (v === undefined) continue;
+        x[k] = k === 'loop' ? !!v : k === 'hole' ? (+v || 0) : k === 'magnet' ? (v ? String(v).replace(/\s/g, '').replace('×', 'x') : '') : String(v || '');
+        if (await applyExtra(e, k)) msgs.push(x[k] ? `${k} added` : `${k} removed`); else msgs.push($('status').textContent.trim());
+      }
+      filesChanged(); return { messages: msgs, model: apiModel(e, number - 1) };
+    },
+    setColour({ slot, colour, filament }) {
+      const k = +slot; if (!S.slots[k - 1]) throw new Error(`there's no colour slot ${k} (there are ${S.slots.length})`);
+      const p = printer();
+      if (colour) { S.slotEdits[k] = Object.assign({}, S.slotEdits[k], { colour: String(colour).toUpperCase() }); S.slots[k - 1].colour = String(colour).toUpperCase(); }
+      if (filament) {
+        const want = String(filament).toLowerCase(), f = p.filaments.find((n) => n.replace(/\s*@.*$/, '').toLowerCase() === want) || p.filaments.find((n) => n.toLowerCase().includes(want));
+        if (!f) throw new Error(`no filament like "${filament}"`);
+        S.slotEdits[k] = Object.assign({}, S.slotEdits[k], { preset: f }); S.slots[k - 1].preset = f;
+      }
+      refresh(true); return this.status();
+    },
+    preview() { drawBed(); return { png: $('bed').toDataURL('image/png').split(',')[1] }; },
+    async open({ slicer }) {
+      const btn = slicer === 'orca' ? $('goOrca') : $('go');
+      if (!btn) throw new Error(slicer === 'orca' ? 'Open in OrcaSlicer is only in the PC app' : 'nothing to open');
+      if (btn.disabled) throw new Error('there’s nothing on the plate to open');
+      const before = $('status').textContent; btn.click();
+      for (let t = 0; t < 120; t++) { await sleep(500); const st = $('status').textContent; if (st !== before && /Opened|Saved|Couldn|couldn|isn’t|not found/.test(st)) return { message: st.trim() }; }
+      return { message: $('status').textContent.trim() };
+    },
+  };
+
   function setStatus(t, cls) { const s = $('status'); s.textContent = t; s.className = 'status' + (cls ? ' ' + cls : ''); }
   function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 

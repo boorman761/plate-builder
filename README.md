@@ -10,6 +10,7 @@ There are three ways to use it, all built from this one repository:
 | **Add-on** | `dist/addon/Send to Plate Builder.user.js` | Safari on iPhone with the free *Userscripts* app, or Chrome/Edge with *Tampermonkey* |
 | **Desktop app** | `desktop/` (Electron) | Windows |
 | **Chrome button** | `chrome/` (built into `dist/chrome`) | Chrome or Edge on the PC, sending to the desktop app |
+| **Claude connector** | `claude/` (built into `dist/claude/plate-builder.mcpb`) | The Claude app on the PC, driving the desktop app (Help → Add Plate Builder to Claude) |
 
 ## What's where
 
@@ -64,6 +65,8 @@ node tests/web/ui_print.js "Creator 5 Pro"   # send to printer (mock printer)
 node tests/web/ui_zip.js          # zips in Add files
 node tests/web/ui_slice.js "Creator 5 Pro"   # phone slicer
 xvfb-run -a node tests/desktop/smoke.js     # desktop app (Linux)
+xvfb-run -a node tests/desktop/claude_link.js   # the Claude connector driving the desktop app
+node tests/web/ui_mine.js         # your own OrcaSlicer / Flash Studio settings
 ```
 
 Set `CHROME` to a Chrome binary and `PLAYWRIGHT` to a Playwright install if they aren't on the default paths.
