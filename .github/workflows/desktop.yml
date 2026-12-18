@@ -40,6 +40,7 @@ jobs:
           node tests/web/ui_fit.js
           JSZIP=$PWD/desktop/node_modules/jszip node tests/web/ui_options.js
           JSZIP=$PWD/desktop/node_modules/jszip node tests/web/ui_mine.js
+          node tests/web/ui_home.js
       - name: Desktop app tests
         env: { ELECTRON: desktop/node_modules/electron/dist/electron }
         run: |
@@ -47,6 +48,25 @@ jobs:
           CHROME=/usr/bin/google-chrome xvfb-run -a node tests/desktop/chrome_ext.js | tee -a smoke.txt
           xvfb-run -a node tests/desktop/claude_link.js | tee -a smoke.txt
           ! grep -q FAIL smoke.txt
+
+  # The phone app (dist/web) on GitHub Pages: https://boorman761.github.io/plate-builder/
+  # (one-time: repo Settings → Pages → Source: GitHub Actions). Free, so no more Netlify deploys.
+  pages:
+    needs: test
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions: { pages: write, id-token: write }
+    environment: { name: github-pages, url: '${{ steps.deploy.outputs.page_url }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: python scripts/build.py
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: dist/web }
+      - id: deploy
+        uses: actions/deploy-pages@v4
 
   windows:
     needs: test

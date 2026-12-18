@@ -1,10 +1,15 @@
 (() => {
   'use strict';
-  const PLATE_BUILDER = 'https://magnificent-salamander-d85b41.netlify.app/';
-  const PB_ORIGIN = new URL(PLATE_BUILDER).origin;
+  // Where Plate Builder lives. The add-on follows whichever one you last opened (GitHub Pages or the old Netlify site).
+  const PB_HOMES = ['https://boorman761.github.io/plate-builder/', 'https://magnificent-salamander-d85b41.netlify.app/'];
+  const homeHere = PB_HOMES.find((h) => location.href.startsWith(h) || location.href === h.replace(/\/$/, ''));
+  let PLATE_BUILDER = PB_HOMES[1], PB_ORIGIN = new URL(PLATE_BUILDER).origin;
+  const GMx = typeof GM !== 'undefined' ? GM : null;
+  if (homeHere) { if (GMx && GMx.setValue) GMx.setValue('pbHome', homeHere).catch(() => {}); }
+  else if (GMx && GMx.getValue) GMx.getValue('pbHome', PLATE_BUILDER).then((h) => { if (PB_HOMES.includes(h)) { PLATE_BUILDER = h; PB_ORIGIN = new URL(h).origin; } }).catch(() => {});
   // the model sites this add-on works on (Plate Builder only takes files from these)
   const SITE_ORIGINS = /^https:\/\/([a-z0-9-]+\.)*(makerworld\.com|printables\.com|thingiverse\.com|crealitycloud\.com|makeronline\.com|snapmaker\.com|myminifactory\.com|thangs\.com|creativefabrica\.com)$/i;
-  if (location.origin === PB_ORIGIN) { printerBridge(SITE_ORIGINS, typeof GM !== 'undefined' ? GM : undefined, typeof JSZip !== 'undefined' ? JSZip : undefined); return; }
+  if (homeHere) { printerBridge(SITE_ORIGINS, typeof GM !== 'undefined' ? GM : undefined, typeof JSZip !== 'undefined' ? JSZip : undefined); return; }
   const host = location.hostname.replace(/^www\./, '');
   const isMW = /(^|\.)makerworld\.com$/.test(host);
   const MODEL_EXT = /\.(3mf|stl|obj|scad)$/i;
