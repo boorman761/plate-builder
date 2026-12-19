@@ -8,10 +8,16 @@ const ROOT = path.join(__dirname, '..', '..'), FIX = path.join(ROOT, 'tests', 'f
 const ok = (n, c) => console.log((c ? 'PASS ' : 'FAIL ') + n);
 (async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pbclaude-'));
-  const fakeOS = path.join(home, 'orca-slicer.sh'), opened = path.join(home, 'opened.txt');
+  // OrcaSlicer from the Microsoft Store: not in Program Files, only listed by Get-AppxPackage (faked with PB_STORE_APPS)
+  const pkg = path.join(home, 'WindowsApps', 'OrcaSlicer.OrcaSlicer_2.5.4.0_x64__3qd7h69xpne0g'), opened = path.join(home, 'opened.txt');
+  fs.mkdirSync(path.join(pkg, 'app'), { recursive: true });
+  fs.writeFileSync(path.join(pkg, 'AppxManifest.xml'), '<Package><Applications><Application Id="OrcaSlicer" Executable="app\\orca-slicer.exe" EntryPoint="Windows.FullTrustApplication"></Application></Applications></Package>'.replace(/\\/g, path.sep));
+  const fakeOS = path.join(pkg, 'app', 'orca-slicer.exe');
   fs.writeFileSync(fakeOS, '#!/bin/sh\necho "$1" > ' + JSON.stringify(opened) + '\n'); fs.chmodSync(fakeOS, 0o755);
+  const store = path.join(home, 'store.json');
+  fs.writeFileSync(store, JSON.stringify({ Name: 'OrcaSlicer.OrcaSlicer', InstallLocation: pkg, PackageFamilyName: 'OrcaSlicer.OrcaSlicer_3qd7h69xpne0g' }));
   const app = await _electron.launch({ executablePath: process.env.ELECTRON || require('electron'), args: [path.join(ROOT, 'desktop'), '--no-sandbox'],
-    env: { ...process.env, HOME: home, PB_TEST: '1', PB_ORCA_SLICER: fakeOS, PB_APPDATA: path.join(home, 'AppData'), XDG_DOWNLOAD_DIR: path.join(home, 'Downloads') } });
+    env: { ...process.env, HOME: home, PB_TEST: '1', PB_STORE_APPS: store, PB_APPDATA: path.join(home, 'AppData'), XDG_DOWNLOAD_DIR: path.join(home, 'Downloads') } });
   const win = await app.firstWindow(); await win.waitForLoadState(); await win.waitForTimeout(2500);
   const link = path.join(await app.evaluate(({ app }) => app.getPath('userData')), 'claude-link.json');
   const L = JSON.parse(fs.readFileSync(link, 'utf8'));
@@ -46,8 +52,8 @@ const ok = (n, c) => console.log((c ? 'PASS ' : 'FAIL ') + n);
   const pic = await tool('show_plate');
   ok('Picture of the plate', pic.type === 'image' && pic.data.length > 1000);
   const op = await tool('open_plate', { slicer: 'orcaslicer' });
-  console.log('   ', op.message);
-  ok('Opened in OrcaSlicer', fs.existsSync(opened) && /\.3mf/.test(fs.readFileSync(opened, 'utf8')));
+  console.log('   ', op.message); await new Promise((r) => setTimeout(r, 2500));
+  ok('Opened in OrcaSlicer from the Microsoft Store', fs.existsSync(opened) && /\.3mf/.test(fs.readFileSync(opened, 'utf8')));
   const bad = await rpc('tools/call', { name: 'remove_model', arguments: { number: 5 } });
   ok('Clear error for a wrong number', bad.result.isError && /no model 5/.test(bad.result.content[0].text));
   srv.kill(); await app.close();

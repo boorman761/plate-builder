@@ -3,7 +3,7 @@
 //  - A built-in browser for the model sites: downloads from it go straight onto the plate.
 //  - Built plates are saved to Documents\Plate Builder and opened in Flash Studio (or Bambu Studio for Bambu plates).
 const { app, BrowserWindow, protocol, ipcMain, session, shell, Menu, dialog } = require('electron');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
@@ -146,14 +146,66 @@ async function chooseSlicer(id) {
   if (r.canceled || !r.filePaths[0]) return null;
   settings[S.key] = r.filePaths[0]; saveSettings(); return settings[S.key];
 }
+// Microsoft Store copies live in the locked C:\Program Files\WindowsApps folder, which can't be browsed or picked.
+// Windows lists them with Get-AppxPackage; the app's own folder (InstallLocation) and its AppxManifest.xml can be read.
+function storeApps() {
+  if (process.env.PB_TEST && process.env.PB_STORE_APPS) { try { const j = JSON.parse(fs.readFileSync(process.env.PB_STORE_APPS, 'utf8')); return Promise.resolve(Array.isArray(j) ? j : [j]); } catch (e) { return Promise.resolve([]); } }
+  if (process.platform !== 'win32') return Promise.resolve([]);
+  return new Promise((res) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      "Get-AppxPackage | Where-Object { $_.Name -match 'orca|bambu|flash' } | Select-Object Name,InstallLocation,PackageFamilyName | ConvertTo-Json -Compress"],
+    { windowsHide: true, timeout: 15000 }, (err, out) => {
+      if (err || !String(out).trim()) return res([]);
+      try { const j = JSON.parse(out); res(Array.isArray(j) ? j : [j]); } catch (e) { res([]); }
+    });
+  });
+}
+async function findStoreSlicer(id) {
+  const S = SLICERS[id];
+  // 1. an "app execution alias" (LocalAppData\Microsoft\WindowsApps\orca-slicer.exe) starts a Store app like a normal program
+  const alias = process.env.PB_TEST ? process.env.PB_WINALIAS : process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps');
+  if (alias) { try { const n = fs.readdirSync(alias).find((f) => S.exe.test(f)); if (n) return { exe: path.join(alias, n) }; } catch (e) { /* none */ } }
+  // 2. the package itself
+  for (const p of await storeApps()) {
+    if (!p || !p.InstallLocation || !S.dir.test(p.Name || '')) continue;
+    if ((id === 'flash') !== /flash/i.test(p.Name)) continue; // plain OrcaSlicer isn't Flash Studio, and the other way round
+    let appId = null, exe = null;
+    try {
+      const m = fs.readFileSync(path.join(p.InstallLocation, 'AppxManifest.xml'), 'utf8');
+      const a = [...m.matchAll(/<Application\b[^>]*>/g)].map((t) => t[0]).find((t) => /Executable="[^"]+"/.test(t));
+      if (a) { appId = (a.match(/Id="([^"]+)"/) || [])[1]; exe = path.join(p.InstallLocation, a.match(/Executable="([^"]+)"/)[1]); }
+    } catch (e) { /* no manifest: look for the program */ }
+    if (!exe || !fs.existsSync(exe)) {
+      const walk = (dir, depth) => { let l; try { l = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return null; }
+        for (const d of l) if (d.isFile() && S.exe.test(d.name)) return path.join(dir, d.name);
+        if (depth < 2) for (const d of l) if (d.isDirectory()) { const f = walk(path.join(dir, d.name), depth + 1); if (f) return f; }
+        return null; };
+      exe = walk(p.InstallLocation, 0);
+    }
+    return { exe, aumid: p.PackageFamilyName && appId ? p.PackageFamilyName + '!' + appId : null };
+  }
+  return null;
+}
+// Starts a program with the file; resolves false if Windows refuses to start it.
+function launch(exe, args) {
+  return new Promise((res) => {
+    try {
+      const c = spawn(exe, args, { detached: true, stdio: 'ignore' });
+      c.once('error', () => res(false)); c.once('spawn', () => { c.unref(); res(true); });
+    } catch (e) { res(false); }
+  });
+}
 async function openInSlicer(file, id) {
   const S = SLICERS[id], exe = findSlicer(id);
-  if (exe) {
-    try {
-      spawn(exe, [file], { detached: true, stdio: 'ignore' }).unref();
-      status(`Opened ${path.basename(file)} in ${S.name}. It's also saved in Documents\\Plate Builder.`, 'ok');
-      return;
-    } catch (e) { /* fall through */ }
+  const opened = () => status(`Opened ${path.basename(file)} in ${S.name}. It's also saved in Documents\\Plate Builder.`, 'ok');
+  if (exe && await launch(exe, [file])) return opened();
+  let store = null; try { store = await findStoreSlicer(id); } catch (e) { console.error('Store app lookup failed', e); }
+  if (store && store.exe && await launch(store.exe, [file])) return opened();
+  if (store && store.aumid) {
+    // last resort for a Store copy: start the app, show the file to drag in
+    spawn('explorer.exe', ['shell:AppsFolder\\' + store.aumid], { detached: true, stdio: 'ignore' }).unref();
+    shell.showItemInFolder(file);
+    return status(`Started ${S.name}. Drag ${path.basename(file)} from the folder that just opened into it.`, 'ok');
   }
   const r = await dialog.showMessageBox(main, {
     type: 'question', title: S.name + ' not found', message: 'Saved ' + path.basename(file) + ', but I couldn’t find ' + S.name + '.',
