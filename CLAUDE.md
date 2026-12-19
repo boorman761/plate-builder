@@ -2,6 +2,8 @@
 
 Read README.md for the layout. This file holds what was learned the hard way.
 
+**Start of every session: read HANDOFF.md.** It says what was in flight. When Phil says "carry on" (any wording), pick up its "Next step" straight away without asking him to re-explain.
+
 ## Who uses it and how
 - Phil and his wife. Mainly iPhone: Safari → Plate Builder (GitHub Pages) → share the 3MF to Flash Studio, or send to the printer.
 - Printers: Creator 5 Pro (main), plus an AD5X and an Adventurer 5M. No logins, no accounts, ever.

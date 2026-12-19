@@ -3,6 +3,12 @@
 Read CLAUDE.md first. This file is what was in flight when work moved to Claude Code on the PC.
 Phil wants replies short and ADHD-friendly: answer/action first, easy to scan.
 
+## Next step (what "CARRY ON" means)
+Build the snowman family decoration in Blender (item 1 below):
+1. Check the `blender` connector works (e.g. get the scene info). If it can't connect, tell Phil in one line: open Blender, press N over the 3D view, BlenderMCP tab → Connect / Start MCP Server. Open Blender for him first if it isn't running.
+2. Build it, render a preview and show Phil before anything else.
+3. When he's happy: export, add to Plate Builder (plate-builder connector, add_model), open in Flash Studio.
+
 ## Where things are on the PC
 - This repo: `C:\Users\Spare\Projects\plate-builder` (cloned from github.com/boorman761/plate-builder, push to main to release; see CLAUDE.md → Updates).
 - Plate Builder desktop app: 0.9.3 installed (finds the Microsoft Store OrcaSlicer).
