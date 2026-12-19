@@ -18,6 +18,12 @@
      "inherits": "Phil strong 0.2",
      "from": "User",
      "top_shell_layers": "6"
+    },
+    {
+     "name": "0.20mm Standard @FF C5 - Copy",
+     "inherits": "0.20mm Standard @FF C5",
+     "from": "User",
+     "wall_loops": "3"
     }
    ],
    "filament": [

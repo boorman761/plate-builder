@@ -367,11 +367,13 @@ __CORE__
   $('model').onchange = () => { fillNozzles(); printerChanged(); };
   $('nozzle').onchange = printerChanged;
 
+  // what a setting is called in the lists: yours by the name you saved it under, Flashforge's without the "@printer" part
+  function presetLabel(t, n) { const u = PROFILES.user && PROFILES.user[t] && PROFILES.user[t][n]; return u ? u.name + ' (yours)' : String(n).replace(/\s*@.*$/, ''); }
   function fillProcesses() {
     const p = printer(); const cur = $('process').value;
     $('process').disabled = !!p.keep;
     if (p.keep) { $('process').innerHTML = `<option>${esc(String(p.processes[0]).replace(/\s*@.*$/, ''))}</option>`; return; }
-    $('process').innerHTML = p.processes.map((n) => `<option value="${esc(n)}">${esc(n.replace(/\s*@.*$/, ''))}</option>`).join('');
+    $('process').innerHTML = p.processes.map((n) => `<option value="${esc(n)}">${esc(presetLabel('process', n))}</option>`).join('');
     const base = S.entries.find((e) => e.src.project);
     const lh = base ? +base.src.project.layer_height : 0.2;
     let pick = p.processes.find((n) => n === cur);
@@ -1253,7 +1255,7 @@ __CORE__
       <select data-row="${esc(r.key)}" ${n === 1 ? 'disabled' : ''}>${slotOpts(S.assign[r.key])}</select></div>`).join('')}</div>`
       + (n === 1 ? '<p class="note">This printer has one nozzle and no colour changer, so everything prints in one filament.</p>' : '');
     const used = new Set(loaded ? S.slots.map((_, i) => i + 1) : Object.values(S.assign));
-    const presetOpts = (sel) => p.keep ? p.baseFils.map((f) => `<option value="${f.i}" ${String(f.i) === String(sel) ? 'selected' : ''}>${esc(f.name.replace(/\s*@.*$/, '') || f.type)}</option>`).join('') : p.filaments.map((f) => `<option value="${esc(f)}" ${f === sel ? 'selected' : ''}>${esc(f.replace(/\s*@.*$/, ''))}</option>`).join('');
+    const presetOpts = (sel) => p.keep ? p.baseFils.map((f) => `<option value="${f.i}" ${String(f.i) === String(sel) ? 'selected' : ''}>${esc(f.name.replace(/\s*@.*$/, '') || f.type)}</option>`).join('') : p.filaments.map((f) => `<option value="${esc(f)}" ${f === sel ? 'selected' : ''}>${esc(presetLabel('filament', f))}</option>`).join('');
     $('slots').hidden = false;
     const toggle = !p.keep && n > 1 ? `<label class="chk" style="margin-bottom:10px"><input type="checkbox" id="useLoaded" ${loaded ? 'checked' : ''}> Match colours to what's loaded on the printer</label>` : '';
     const title = loaded ? `Loaded in each ${slotWord(p) === 'Toolhead' ? 'toolhead' : slotWord(p) + ' slot'} (remembered on this phone)` : p.keep ? 'AMS slots (settings copied from the file’s filaments)' : p.semm ? `What to load in the ${p.vendor === 'bbl' ? 'AMS' : 'IFS'}` : n > 1 ? 'What to load in each toolhead' : 'Filament';
@@ -1947,7 +1949,7 @@ __CORE__
     body.innerHTML = `<div class="rep">
       <h4 class="k">Kept from “${esc(rep.base || 'the model')}”</h4><ul>${kept.length || temps.length || clampedLines.length ? li(kept.concat(clampedLines, temps)) : '<li>Nothing differed from the Flashforge defaults</li>'}</ul>
       ${rep.authoredOnly ? '<p class="note">Only settings the author changed are carried over; everything else uses Flashforge’s defaults.</p>' : ''}
-      <h4 class="r">Replaced</h4><ul>${li([`Printer: ${src} → <b>Flashforge ${esc(p.model)} ${esc(p.nozzle)} mm</b>`, 'Start and end G-code, build area and machine limits', `Print profile: <b>${esc($('process').value.replace(/\s*@.*$/, ''))}</b> as the base`].concat(fil))}</ul>
+      <h4 class="r">Replaced</h4><ul>${li([`Printer: ${src} → <b>Flashforge ${esc(p.model)} ${esc(p.nozzle)} mm</b>`, 'Start and end G-code, build area and machine limits', `Print profile: <b>${esc(presetLabel('process', $('process').value))}</b> as the base`].concat(fil))}</ul>
       <h4 class="d">Dropped</h4><ul>${li(['Speeds and accelerations (Flashforge’s are used)', 'Bambu hardware settings (AMS, camera, timelapse)', 'Variable layer height and old plate pictures', `${Math.max(0, total - slots.length)} unused or merged filament${total - slots.length === 1 ? '' : 's'}`].concat(slots.length < 2 ? ['Purge tower (only one colour)'] : []))}</ul>
     </div>`;
     box.hidden = false;
@@ -1969,14 +1971,14 @@ __CORE__
         printProfile: ($('process').selectedOptions[0] || {}).textContent || '', useMySettings: mineOn(),
         mySettings: { print: [...new Set(Object.values(USER.process).map((u) => u.name))], filament: [...new Set(Object.values(USER.filament).map((u) => u.name))] },
         models: S.entries.map(apiModel),
-        colours: (S.slots || []).map((s, i) => ({ slot: i + 1, colour: s.colour, filament: String(s.preset || '').replace(/\s*@.*$/, '') })),
+        colours: (S.slots || []).map((s, i) => ({ slot: i + 1, colour: s.colour, filament: presetLabel('filament', String(s.preset || '')) })),
         plates: L ? L.plateCount : 0, partsPlaced: L ? L.placements.length : 0, leftOut: L ? L.tooBig.length : 0,
         layoutMessage: $('layoutMsg').textContent.trim(), lastMessage: $('status').textContent.trim() };
     },
     printers() {
       const p = printer();
       return { printers: [...new Set(PROFILES.printers.map((x) => x.model))], nozzles: PROFILES.printers.filter((x) => x.model === p.model).map((x) => x.nozzle),
-        printProfiles: [...$('process').options].map((o) => o.textContent), filaments: (p.filaments || []).map((f) => f.replace(/\s*@.*$/, '')) };
+        printProfiles: [...$('process').options].map((o) => o.textContent), filaments: (p.filaments || []).map((f) => presetLabel('filament', f)) };
     },
     setPrinter({ printer: name, nozzle }) {
       const opts = [...$('model').options], want = String(name || '').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -2035,7 +2037,7 @@ __CORE__
       const p = printer();
       if (colour) { S.slotEdits[k] = Object.assign({}, S.slotEdits[k], { colour: String(colour).toUpperCase() }); S.slots[k - 1].colour = String(colour).toUpperCase(); }
       if (filament) {
-        const want = String(filament).toLowerCase(), f = p.filaments.find((n) => n.replace(/\s*@.*$/, '').toLowerCase() === want) || p.filaments.find((n) => n.toLowerCase().includes(want));
+        const want = String(filament).toLowerCase(), f = p.filaments.find((n) => presetLabel('filament', n).toLowerCase() === want) || p.filaments.find((n) => n.toLowerCase().includes(want));
         if (!f) throw new Error(`no filament like "${filament}"`);
         S.slotEdits[k] = Object.assign({}, S.slotEdits[k], { preset: f }); S.slots[k - 1].preset = f;
       }
