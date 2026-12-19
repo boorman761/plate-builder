@@ -5,7 +5,7 @@ Phil wants replies short and ADHD-friendly: answer/action first, easy to scan.
 
 ## Next step (what "CARRY ON" means)
 Build the snowman family decoration in Blender (item 1 below):
-1. Check the `blender` connector works (e.g. get the scene info). If it can't connect, tell Phil in one line: open Blender, press N over the 3D view, BlenderMCP tab → Connect / Start MCP Server. Open Blender for him first if it isn't running.
+1. Check the `blender` connector works (e.g. get the scene info). If it can't connect, open Blender (it starts the connection itself); Phil has never used Blender, so do any Blender clicking for him.
 2. Build it, render a preview and show Phil before anything else.
 3. When he's happy: export, add to Plate Builder (plate-builder connector, add_model), open in Flash Studio.
 
@@ -13,7 +13,7 @@ Build the snowman family decoration in Blender (item 1 below):
 - This repo: `C:\Users\Spare\Projects\plate-builder` (cloned from github.com/boorman761/plate-builder, push to main to release; see CLAUDE.md → Updates).
 - Plate Builder desktop app: 0.9.3 installed (finds the Microsoft Store OrcaSlicer).
 - OrcaSlicer 2.5.4 from the Microsoft Store, with the OrcaSlicer MCP plugin 0.2.6 (stock plugin: can read/change settings and read slices; can't load models or slice). Printer preset: Flashforge Creator 5 Pro 0.4 nozzle, print 0.20mm Standard @FF C5, 4 × Generic PLA @FF C5P, Textured PEI plate. Phil changed purge volumes and wipe tower settings himself: don't undo them without asking.
-- Blender 5.3.1 in `C:\Program Files\Blender Foundation\Blender 5.3`, with the BlenderMCP add-on (ahujasid/blender-mcp, saved as `blender_mcp_addon`) enabled. In Blender: N panel → BlenderMCP → Connect/Start server before using the blender tools.
+- Blender 5.3.1 in `C:\Program Files\Blender Foundation\Blender 5.3`, with the BlenderMCP add-on (ahujasid/blender-mcp, saved as `blender_mcp_addon`) enabled. Blender starts the BlenderMCP server by itself 2 s after opening (startup script %APPDATA%\Blender Foundation\Blender\5.3\scripts\startup\claude_autostart.py, added with Phil's OK). If the blender tools still can't connect, open Blender; failing that, run bpy.ops.blendermcp.start_server() in its Python console.
 - Connectors for Claude Code (user scope): `blender` (uvx blender-mcp) and `plate-builder` (node claude/server/index.js). The Claude app has them too (claude_desktop_config.json, backup beside it) plus the Plate Builder and OrcaSlicer .mcpb extensions.
 
 ## In flight
