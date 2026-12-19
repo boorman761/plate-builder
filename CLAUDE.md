@@ -44,6 +44,8 @@ Read README.md for the layout. This file holds what was learned the hard way.
 ## Sizes
 - autoFit (in computeLayout): a model bigger than the bed (12 mm margin, turning allowed if "rotate" is on) or taller than the printer is shrunk to the largest whole % that fits (e.autoScaled), and goes back to 100% on a bigger printer. A size picked by hand (e.scaleManual) is never changed. Test: tests/web/ui_fit.js.
 
+- A single object on a plate is centred (FF.layout), sliding back only as far as the purge tower or a no-go area needs. Test: tests/layout_centre.js.
+
 ## Printer API (Flashforge, port 8898)
 - POST /detail {serialNumber, checkCode} → status, name, matlStationInfo.slotInfos.
 - POST /uploadGcode multipart (gcodeFile) with headers serialNumber, checkCode, fileSize, printNow, levelingBeforePrint, flowCalibration, timeLapseVideo, useMatlStation, gcodeToolCnt, materialMappings (base64 JSON of {toolId, slotId, materialName, toolMaterialColor, slotMaterialColor}); no firstLayerInspection header for Creator 5. Mappings only apply to .3mf uploads on Creator 5.

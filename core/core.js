@@ -414,6 +414,11 @@ const FF = (() => {
         const ax0 = Math.min(...pl.map((p) => p.x)), ay0 = Math.min(...pl.map((p) => p.y));
         const ax1 = Math.max(...pl.map((p) => p.x + p.w - sp)), ay1 = Math.max(...pl.map((p) => p.y + p.h - sp));
         dx = (W - 2 * m - (ax1 - ax0)) / 2 - ax0; dy = (H - 2 * m - (ay1 - ay0)) / 2 - ay0;
+      } else if (pl.length === 1) {
+        // one object on the plate goes in the middle, or as near as the purge tower and no-go areas allow
+        const p = pl[0], cx = (W - 2 * m - (p.w - sp)) / 2 - p.x, cy = (H - 2 * m - (p.h - sp)) / 2 - p.y;
+        const clear = (x, y) => obstacles.every((o) => x + p.w <= o.x + 1e-6 || x >= o.x + o.w - 1e-6 || y + p.h <= o.y + 1e-6 || y >= o.y + o.h - 1e-6);
+        for (let t = 100; t > 0; t--) if (clear(p.x + cx * t / 100, p.y + cy * t / 100)) { dx = cx * t / 100; dy = cy * t / 100; break; }
       }
       for (const p of pl) {
         let T = p.r.T, bb = p.r.bb;

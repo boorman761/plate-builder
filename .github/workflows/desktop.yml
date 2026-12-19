@@ -38,6 +38,7 @@ jobs:
           node tests/web/ui_scad.js
           node tests/web/ui_addname.js
           node tests/web/ui_fit.js
+          node tests/layout_centre.js
           JSZIP=$PWD/desktop/node_modules/jszip node tests/web/ui_options.js
           JSZIP=$PWD/desktop/node_modules/jszip node tests/web/ui_mine.js
           node tests/web/ui_home.js
