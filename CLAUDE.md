@@ -46,6 +46,12 @@ Read README.md for the layout. This file holds what was learned the hard way.
 
 - A single object on a plate is centred (FF.layout), sliding back only as far as the purge tower or a no-go area needs. Test: tests/layout_centre.js.
 
+## Remembering the plate
+- IndexedDB 'ffpb-plate' (its own database, so 'ffpb' needs no upgrade): 'plate' holds one record of what was done to each model, 'files' the model bytes, stored once each. savePlate runs 0.3 s after any change (refresh, input, change) and on hide; restorePlate replays the record: extras and the name in the order they were added (e.steps), then names, options, moved parts, slots, print settings. A new kind of change to an entry has to go in both plateRecord and restorePlate.
+- plateReady: addFile and every pbApi call wait for it, so files arriving at start-up go on after the old plate. OpenSCAD options come back afterwards (restoreScads).
+- localStorage 'ff.restoring' is set while restoring: if the last try never finished (a model too big for the device), the plate is offered with a button instead of opening by itself.
+- Desktop: main holds the window's close until pbSavePlate is done (2 s at most) and only runs one copy of the app at a time. Tests: tests/desktop/remember.js, tests/web/ui_remember.js.
+
 ## Printer API (Flashforge, port 8898)
 - POST /detail {serialNumber, checkCode} → status, name, matlStationInfo.slotInfos.
 - POST /uploadGcode multipart (gcodeFile) with headers serialNumber, checkCode, fileSize, printNow, levelingBeforePrint, flowCalibration, timeLapseVideo, useMatlStation, gcodeToolCnt, materialMappings (base64 JSON of {toolId, slotId, materialName, toolMaterialColor, slotMaterialColor}); no firstLayerInspection header for Creator 5. Mappings only apply to .3mf uploads on Creator 5.

@@ -51,7 +51,8 @@ function serveApp() {
 }
 
 // ---------- windows ----------
-let main = null, browse = null;
+let main = null, browse = null, quitting = false;
+app.on('before-quit', () => { quitting = true; });
 function createMain() {
   main = new BrowserWindow({
     width: 1280, height: 900, minWidth: 420, title: 'Plate Builder', backgroundColor: '#E9EBEE',
@@ -63,6 +64,17 @@ function createMain() {
   main.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) (!settings.sitesInBrowser && SITES.some(([, s]) => new URL(s).hostname.replace(/^www\./, '') === new URL(url).hostname.replace(/^www\./, '')) ? openBrowse(url) : shell.openExternal(url));
     return { action: 'deny' };
+  });
+  // the page keeps the plate for next time: let it finish before the window goes (2 seconds at most)
+  let saved = false;
+  main.on('close', (e) => {
+    if (saved) return;
+    e.preventDefault();
+    const win = main, wasQuitting = quitting;
+    Promise.race([
+      win.webContents.executeJavaScript('window.pbSavePlate && window.pbSavePlate().then(() => true)').catch(() => {}),
+      new Promise((r) => setTimeout(r, 2000)),
+    ]).then(() => { saved = true; if (wasQuitting) app.quit(); else if (!win.isDestroyed()) win.close(); });
   });
   main.on('closed', () => { main = null; });
 }
@@ -524,7 +536,12 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(t));
 }
 
+// one copy at a time, as two would fight over the remembered plate: opening it again brings up the first
+const firstCopy = app.requestSingleInstanceLock();
+if (!firstCopy) app.quit();
+app.on('second-instance', () => { if (!main) return; if (main.isMinimized()) main.restore(); main.show(); main.focus(); });
 app.whenReady().then(() => {
+  if (!firstCopy) return;
   serveApp();
   setUpSitesSession();
   setUpAppSession();
