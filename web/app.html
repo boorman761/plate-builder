@@ -234,7 +234,9 @@
 
   <section class="block" id="filesCard">
     <h2>Models</h2>
+    <div id="lastPlate" hidden><p class="note">Your last plate didn’t finish opening, so it hasn’t been put back by itself.</p><button class="btn small" type="button" id="bringBack">Bring back my last plate</button></div>
     <div id="files"></div>
+    <button class="btn small" type="button" id="clearPlate" style="margin-bottom:10px" hidden>Clear the plate</button>
     <label class="btn add" for="pick">Add files</label>
     <input id="pick" type="file" accept=".3mf,.stl,.obj,.scad,.zip,.json,application/json,application/zip,model/3mf,model/stl,application/vnd.ms-package.3dmanufacturing-3dmodel+xml,application/sla,application/octet-stream" multiple>
     <p class="note">3MF files bring their colours and settings. STL and OBJ files are plain shapes: pick their colour in Colours below. OpenSCAD (.scad) files open in Customise, and zips are opened for you.</p>
@@ -443,15 +445,22 @@ __CORE__
   $('useMine').checked = store.get('ff.useMine') !== '0';
   $('useMine').onchange = () => { store.set('ff.useMine', $('useMine').checked ? '1' : '0'); S.autoProcess = true; S.slotEdits = {}; fillProcesses(); autoSlots(true); refresh(); };
   // the PC app reads them straight from OrcaSlicer / Flash Studio; the phone keeps the last file you loaded
-  setTimeout(async () => {
+  const presetsReady = new Promise((done) => setTimeout(async () => {
     let data = null;
     if (typeof window.pbUserPresets === 'function') { try { data = await window.pbUserPresets(); } catch (e) {} }
     if (!data || !data.sources || !data.sources.length) { try { data = JSON.parse(store.get('ff.userPresets') || 'null'); } catch (e) {} }
-    if (data) applyUserPresets(data);
-  }, 0);
+    try { if (data) applyUserPresets(data); } finally { done(); }
+  }, 0));
 
   // ---------- files ----------
-  async function addFile(data, name, remember) {
+  const newKey = () => 'f' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const adding = new Set(); // files being added now: { data, done }
+  function addFile(data, name, remember, origin) {
+    const job = { data, done: plateReady.then(() => addFileNow(data, name, remember, origin)).finally(() => adding.delete(job)) };
+    adding.add(job); return job.done; // the last plate goes back first (plateReady)
+  }
+  // origin: the zip a model came out of
+  async function addFileNow(data, name, remember, origin) {
     // settings saved from the PC app (File → Save my slicer settings for the phone)
     if (/\.json$/i.test(name)) {
       let j = null; try { j = JSON.parse(new TextDecoder().decode(data)); } catch (e) {}
@@ -470,7 +479,7 @@ __CORE__
         if (names.some((n) => /\.scad$/i.test(n))) return addScad(data, name, remember);
         const models = names.filter((n) => /\.(3mf|stl|obj)$/i.test(n));
         if (!models.length) { setStatus(`${name} has no 3MF, STL, OBJ or OpenSCAD files in it.`, 'err'); return; }
-        for (const n of models) await addFile(await z.files[n].async('arraybuffer'), n.split('/').pop(), false);
+        for (const n of models) await addFile(await z.files[n].async('arraybuffer'), n.split('/').pop(), false, data);
         if (remember) Recent.save({ id: name + '|' + data.byteLength, name, title: name.replace(/\.zip$/i, ''), designer: '', added: Date.now(), data, thumb: '' }).then(renderRecent);
         return;
       }
@@ -481,7 +490,7 @@ __CORE__
       const src = await FF.readAny(data.slice(0), name);
       if (!src.items.length) throw new Error('No printable objects found.');
       const firstPlate = src.plateIds.length > 1 ? src.plateIds[0] : 'all';
-      S.entries.push({ id: S.nextId++, src, plate: firstPlate, copies: 1, scale: 100, text: FF.textParts(src)[0] || null, personal: null, fileData: data.slice(0) });
+      S.entries.push({ id: S.nextId++, src, plate: firstPlate, copies: 1, scale: 100, text: FF.textParts(src)[0] || null, personal: null, fileKey: newKey(), fileData: data.slice(0), origin: origin || null });
       setStatus('');
       if (remember) Recent.save({ id: name + '|' + data.byteLength, name, title: src.title, designer: src.meta.Designer || '', added: Date.now(), data, thumb: src.thumbs[src.plateIds[0]] || '' }).then(renderRecent);
     } catch (e) {
@@ -582,7 +591,7 @@ __CORE__
       const project = await SCAD.open(name, data.slice(0));
       const strs = project.params.filter((p) => p.type === 'string' && !p.options && !Array.isArray(p.initial));
       const batch = strs.find((p) => /name|text|label|word|line|message/i.test(p.name)) || null;
-      const sc = { id: S.nextId++, project, batchParam: '', batchList: '', guess: batch ? batch.name : (strs[0] ? strs[0].name : ''), results: [], warnings: [] };
+      const sc = { id: S.nextId++, project, batchParam: '', batchList: '', origin: data, guess: batch ? batch.name : (strs[0] ? strs[0].name : ''), results: [], warnings: [], fileKey: newKey(), fileName: name };
       S.scads.push(sc);
       if (remember) Recent.save({ id: name + '|' + data.byteLength, name, title: project.name, designer: 'OpenSCAD', added: Date.now(), data, thumb: '' }).then(renderRecent);
       renderScads();
@@ -645,17 +654,14 @@ __CORE__
         const title = pr.name + (list[k] !== null ? ' – ' + list[k] : '');
         setStatus(list.length > 1 ? `Making ${k + 1} of ${list.length}: ${list[k]}…` : `Making ${pr.name}…`);
         try {
-          let r = await SCAD.build(pr, vals, title);
-          // on the PC, fonts the model names (Arial, Segoe UI…) can come from Windows
-          if (r.missingFonts && r.missingFonts.length && typeof window.pbDesktopFont === 'function') {
-            let added = 0;
-            for (const f of r.missingFonts) {
-              const fam = f.split(':')[0].trim(); if (!fam || SCAD.hasFont(fam)) continue;
-              const buf = await window.pbDesktopFont(fam).catch(() => null);
-              if (buf) { SCAD.addFont(fam + '.ttf', buf.buffer ? buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) : buf, fam); added++; }
-            }
-            if (added) r = await SCAD.build(pr, vals, title);
+          // on the PC, fonts the model names (Arial, Segoe Script…) come from Windows
+          for (const { family, sure } of await SCAD.wantedFonts(pr, vals)) {
+            const faces = typeof window.pbDesktopFontFaces === 'function' ? await window.pbDesktopFontFaces(family).catch(() => []) : [];
+            faces.forEach((buf, n) => SCAD.addFont(`${family}-${n}.ttf`, buf, family));
+            const w = `The font “${family}” isn’t available here, so another one was used. Add its font file, or choose another font.`;
+            if (!faces.length && sure && !sc.warnings.includes(w)) sc.warnings.push(w);
           }
+          const r = await SCAD.build(pr, vals, title);
           for (const w of r.warnings) if (!sc.warnings.includes(w)) sc.warnings.push(w);
           const before = S.entries.length;
           await addFile(r.data, title + '.3mf', false);
@@ -689,9 +695,9 @@ __CORE__
     }
     if (t.dataset.scadfont && t.files[0]) {
       const f = t.files[0], buf = await f.arrayBuffer();
-      SCAD.addFont(f.name, buf, f.name.replace(/\.(ttf|otf)$/i, ''));
       let fam = f.name.replace(/\.(ttf|otf)$/i, '');
       try { await loadTextEngine(); const font = opentype.parse(buf); fam = font.getEnglishName('preferredFamily') || font.getEnglishName('fontFamily') || fam; } catch (e) {}
+      SCAD.addFont(f.name, buf, fam);
       if (!SCAD_FONTS.includes(fam)) SCAD_FONTS.push(fam);
       renderScads(); setStatus(`Added the font “${fam}”. Type that name in the font option.`, 'ok');
     }
@@ -881,7 +887,7 @@ __CORE__
   // Finds the open space in a frame (or the flat top), puts a name there that matches the model's thickness,
   // and from then on it works like any other name part: one copy per name, any font.
   const textBox = (font, t) => { const sh = TEXT3D.shapes(TEXT3D.outlines(font, t, 100), 0); let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity; for (const s of sh) for (const [x, y] of s.outer) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } return { x0, x1, y0, y1 }; };
-  async function addName(e) {
+  async function addName(e, quiet) {
     setStatus('Finding a place for the name…');
     await loadTextEngine();
     const oid = e.src.items[0].oid, first = 'Name';
@@ -902,11 +908,12 @@ __CORE__
     e.text = Object.assign(tp, { added: true, refText: ref, mode: pl.mode, oid, topZ: pl.mode === 'top' ? pl.z0 + 0.2 : null });
     e.textFit = { box, maxWidth: pl.w * (pl.mode === 'frame' ? 1.06 : 1), maxHeight: pl.mode === 'frame' ? pl.h * 1.6 : pl.h * 1.12 };
     e.nameFont = key; e.fontKey = key; e.namesRaw = '';
+    stepDone(e, 'name', true);
     const o = opts(e);
     if (pl.mode === 'top') { o.colourMode = 'one'; const body = ((e.origFils || e.src.filaments)[objF - 1] || {}).colour || '#DDDDDD'; o.oneColour = FF.lum(body) > 0.5 ? '#1A1A1A' : '#FFFFFF'; }
     await updateNames(e);
     setStatus(pl.mode === 'frame' ? 'Added a name in the open space. Type the names you want.' : 'Added a name on top. Type the names you want.', 'ok');
-    setTimeout(() => { const ta = document.querySelector(`[data-names="${S.entries.indexOf(e)}"]`); if (ta) ta.focus(); }, 50);
+    if (!quiet) setTimeout(() => { const ta = document.querySelector(`[data-names="${S.entries.indexOf(e)}"]`); if (ta) ta.focus(); }, 50);
   }
   // raised, flush or cut in (names added on top)
   function applyStyle(e) {
@@ -917,6 +924,7 @@ __CORE__
   }
   function removeName(e) {
     if (e.text && e.text.added) FF.removeNamePart(e.src, e.text.oid);
+    stepDone(e, 'name', false);
     if (e.origFils) e.src.filaments = e.origFils.map((f) => Object.assign({}, f));
     e.text = null; e.textFit = null; e.personal = null; e.copies = 1; e.nameOpts = null; e.namesRaw = null; e.fontKey = null; e.nameFils = []; imgCache.clear(); filesChanged();
   }
@@ -992,10 +1000,12 @@ __CORE__
   const EXTRA_DEFAULTS = { loop: false, hole: 0, magnet: '', back: '' };
   const extras = (e) => e.extras || (e.extras = Object.assign({}, EXTRA_DEFAULTS));
   const circle = (cx, cy, r, n = 40) => Array.from({ length: n }, (_, i) => [cx + r * Math.cos(i / n * 2 * Math.PI), cy + r * Math.sin(i / n * 2 * Math.PI)]);
+  // the order things were added in: where a name fits depends on what's already on the model
+  const stepDone = (e, key, on) => { e.steps = (e.steps || []).filter((k) => k !== key).concat(on ? [key] : []); };
   async function applyExtra(e, key) {
     await loadTextEngine();
     const src = e.src, oid = src.items[0].oid, x = extras(e), objF = objExtruder(src, oid);
-    FF.removeExtraPart(src, oid, key);
+    FF.removeExtraPart(src, oid, key); stepDone(e, key, false);
     const sp = FF.spots(src, oid), z0 = sp.zLo, z1 = sp.zHi;
     const fail = (msg) => { setStatus(msg, 'err'); return false; };
     if (key === 'loop' && x.loop) {
@@ -1024,6 +1034,7 @@ __CORE__
       FF.addExtraPart(src, oid, { key, mesh, M, name: 'Text on the back', subtype: 'negative_part' });
     }
     if (e.text && !e.text.added) e.textFit = null; // the model changed shape
+    stepDone(e, key, !!(key === 'back' ? x.back.trim() : x[key]));
     imgCache.clear();
     return true;
   }
@@ -1076,6 +1087,7 @@ __CORE__
   });
   async function useFav(id) {
     const r = await Favs.get(id); if (!r) return;
+    await plateReady;
     const n = S.entries.length;
     await addFile(r.data, r.name, false);
     const e = S.entries[n]; if (!e) return;
@@ -1578,6 +1590,8 @@ __CORE__
     const noSlicer = !!window.claude; $('slice').hidden = noSlicer; $('go').parentNode.style.gridTemplateColumns = noSlicer ? '1fr' : '';
     if (sliced && !sliced.running && !keepLayout) { sliced = null; $('sliced').hidden = true; }
     $('fname').placeholder = S.entries.length ? defaultName() : 'File name';
+    $('clearPlate').hidden = !S.entries.length && !S.scads.length;
+    savePlateSoon();
   }
   window.addEventListener('resize', () => { drawBed(); drawLayer(); });
 
@@ -1957,6 +1971,7 @@ __CORE__
   // ---------- for Claude (the PC app's Claude connector calls these) ----------
   // Plain functions taking and returning plain data, so the same steps a person takes can be asked for in words.
   const apiEntry = (i) => { const e = S.entries[+i]; if (!e) throw new Error(`there's no model ${+i + 1} on the plate (there ${S.entries.length === 1 ? 'is 1' : 'are ' + S.entries.length})`); return e; };
+  const sameBytes = (a, b) => { if (!a || a.byteLength !== b.byteLength) return false; const x = new Uint8Array(a), y = new Uint8Array(b); for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false; return true; };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   function apiModel(e, i) {
     return { number: i + 1, title: e.src.title, file: e.src.fileName, copies: e.copies, sizePercent: +e.scale, shrunkToFit: !!e.autoScaled,
@@ -1964,7 +1979,7 @@ __CORE__
       name: e.text ? { added: !!e.text.added, original: e.text.added ? null : e.text.text, names: e.personal ? e.personal.names : [], font: (fontChoices(e).find((f) => f.key === (e.fontKey || e.nameFont)) || {}).name || null, options: e.nameOpts || null } : null,
       canAddName: !e.text, extras: e.extras || null };
   }
-  window.pbApi = {
+  const api = {
     status() {
       const p = printer(), b = bedOf(p), L = S.layout;
       return { printer: p.keep ? 'Bambu (keep original settings)' : p.model, nozzle: p.nozzle, bedMm: [Math.round(b.x1 - b.x0), Math.round(b.y1 - b.y0)], maxColours: maxSlots(p),
@@ -1995,14 +2010,22 @@ __CORE__
       $('process').value = o.value; S.autoProcess = false; refresh(); return this.status();
     },
     setUseMySettings({ on }) { $('useMine').checked = !!on; $('useMine').onchange(); return this.status(); },
-    async addFile({ name, base64 }) {
+    // fromDownloads: the PC app has already sent this same file here itself, from the Downloads folder
+    async addFile({ name, base64, fromDownloads }) {
       const bin = atob(base64), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      const notes = () => { const sc = S.scads.find((x) => sameBytes(x.origin, u8.buffer)); return sc && sc.warnings.length ? { notes: sc.warnings.slice(0, 6) } : {}; };
+      if (fromDownloads) {
+        for (const job of [...adding]) if (sameBytes(job.data, u8.buffer)) await job.done.catch(() => {});
+        await sleep(300);
+        const there = S.entries.some((e) => sameBytes(e.origin || e.fileData, u8.buffer)) || S.scads.some((sc) => sameBytes(sc.origin, u8.buffer) && S.entries.some((e) => sc.results.includes(e.id)));
+        if (there) return { added: 0, alreadyThere: true, ...notes(), ...this.status(), message: `${name} is already on the plate: Plate Builder picked it up from the Downloads folder. For more of them, use copies.` };
+      }
       const before = S.entries.length;
       await addFile(u8.buffer, name, true); filesChanged(); await sleep(300);
-      return { added: S.entries.length - before, message: $('status').textContent.trim(), ...this.status() };
+      return { added: S.entries.length - before, message: $('status').textContent.trim(), ...notes(), ...this.status() };
     },
     removeModel({ number }) { apiEntry(number - 1); S.entries.splice(number - 1, 1); filesChanged(); return this.status(); },
-    clearPlate() { S.entries.length = 0; filesChanged(); return this.status(); },
+    clearPlate() { clearPlate(); return this.status(); },
     setCopies({ number, copies }) { const e = apiEntry(number - 1); if (e.personal) throw new Error('this model makes one copy per name: change the names instead'); e.copies = Math.max(1, Math.min(200, Math.round(copies))); refresh(); return this.status(); },
     setSize({ number, percent }) { const e = apiEntry(number - 1); e.scale = Math.max(5, Math.min(400, Math.round(percent))); e.scaleManual = true; e.autoScaled = false; refresh(); return this.status(); },
     fillPlate({ number }) { apiEntry(number - 1); const b = document.querySelector(`[data-fill="${number - 1}"]`); if (b) b.click(); return this.status(); },
@@ -2053,6 +2076,142 @@ __CORE__
       return { message: $('status').textContent.trim() };
     },
   };
+
+  // each call waits for the last plate to be back, so model numbers don't shift under it
+  window.pbApi = Object.fromEntries(Object.keys(api).map((k) => [k, async (args) => { await plateReady; return api[k](args); }]));
+
+  // ---------- remembering the plate ----------
+  // The plate is kept on this device as it changes, and put back when Plate Builder opens again. Model files are
+  // stored once each; everything done to them is stored as a short record and done again on the way back.
+  const PlateStore = {
+    db() { return this._db || (this._db = new Promise((res, rej) => { const r = indexedDB.open('ffpb-plate', 1); r.onupgradeneeded = () => { r.result.createObjectStore('files'); r.result.createObjectStore('plate'); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); })); },
+    async load() {
+      const db = await this.db();
+      return new Promise((res, rej) => {
+        const t = db.transaction(['files', 'plate']), files = new Map(); let rec = null;
+        t.objectStore('plate').get('last').onsuccess = (ev) => { rec = ev.target.result || null; };
+        t.objectStore('files').openCursor().onsuccess = (ev) => { const c = ev.target.result; if (c) { files.set(c.key, c.value); c.continue(); } };
+        t.oncomplete = () => res(rec && { rec, files }); t.onerror = t.onabort = () => rej(t.error);
+      });
+    },
+    // the record and its files change together, or not at all
+    async save(rec, files) {
+      const db = await this.db();
+      return new Promise((res, rej) => {
+        const t = db.transaction(['files', 'plate'], 'readwrite'), st = t.objectStore('files');
+        st.getAllKeys().onsuccess = (ev) => {
+          const have = new Set(ev.target.result);
+          for (const [k, data] of files) if (!have.has(k)) st.put(data, k);
+          for (const k of have) if (!files.has(k)) st.delete(k);
+          t.objectStore('plate').put(rec, 'last');
+        };
+        t.oncomplete = () => res(); t.onerror = t.onabort = () => rej(t.error);
+      });
+    },
+  };
+  let restoring = true, lastSaved = '', saveTimer = null, saving = Promise.resolve(), saveFailed = false;
+  let waitingScads = []; // OpenSCAD models from the last plate whose options aren't open yet: { rec, data }
+  function plateRecord() {
+    const files = new Map(), keep = (x, data) => { files.set(x.fileKey, data); return x.fileKey; };
+    const rec = {
+      entries: S.entries.filter((e) => e.fileData).map((e) => ({ id: e.id, file: keep(e, e.fileData), name: e.src.fileName, plate: e.plate, copies: e.copies, scale: e.scale, scaleManual: !!e.scaleManual, autoScaled: !!e.autoScaled,
+        steps: e.steps || [], extras: e.extras || null, namesRaw: e.namesRaw ?? null, nameOpts: e.nameOpts || null, fontKey: e.fontKey || null })),
+      scads: S.scads.map((sc) => ({ file: keep(sc, sc.origin), name: sc.fileName, main: sc.project.main, values: sc.project.values, batchParam: sc.batchParam, batchList: sc.batchList, results: sc.results }))
+        .concat(waitingScads.map((w) => { files.set(w.rec.file, w.data); return w.rec; })),
+      fonts: userFonts.map((f) => { files.set('font-' + f.key, f.data); return { key: f.key, name: f.name }; }),
+      ov: S.ov, manual: S.manual, slotEdits: S.slotEdits, plateView: S.plateView, nextId: S.nextId,
+      process: S.autoProcess ? null : $('process').value, spacing: $('spacing').value, rotate: $('rotate').checked, fname: $('fname').value,
+    };
+    return { rec, files };
+  }
+  function savePlate() {
+    clearTimeout(saveTimer); saveTimer = null;
+    return (saving = saving.then(async () => {
+      if (restoring || !$('lastPlate').hidden && !S.entries.length && !S.scads.length) return;
+      const { rec, files } = plateRecord(), json = JSON.stringify(rec);
+      if (json === lastSaved) return;
+      try { await PlateStore.save(JSON.parse(json), files); lastSaved = json; saveFailed = false; $('lastPlate').hidden = true; }
+      catch (e) { console.warn('plate not saved', e); if (!saveFailed) { saveFailed = true; setStatus('There isn’t room on this device to remember this plate, so build it before you close Plate Builder.', 'err'); } }
+    }));
+  }
+  function savePlateSoon() { if (restoring) return; clearTimeout(saveTimer); saveTimer = setTimeout(savePlate, 300); }
+  for (const t of ['input', 'change']) document.addEventListener(t, savePlateSoon);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) savePlate(); });
+  window.addEventListener('pagehide', savePlate);
+  window.pbSavePlate = savePlate; // the PC app waits for this before its window closes
+
+  function clearPlate() {
+    S.entries = []; S.scads = []; waitingScads = []; S.ov = {}; S.manual = {}; S.slotEdits = {}; S.plateView = 0; $('fname').value = '';
+    renderScads(); filesChanged();
+  }
+  $('clearPlate').onclick = () => { if (confirm('Take everything off the plate?')) { clearPlate(); setStatus('The plate is empty.'); } };
+
+  async function restorePlate(saved) {
+    const { rec, files } = saved, missing = [];
+    const main = document.querySelector('main'); main.classList.add('busy');
+    store.set('ff.restoring', '1'); // still set next time if this plate is too much for the device
+    try {
+      for (const f of rec.fonts || []) if (files.get('font-' + f.key)) userFonts.push({ key: f.key, name: f.name, data: files.get('font-' + f.key) });
+      for (const r of rec.entries) {
+        const n = S.entries.length, data = files.get(r.file);
+        try {
+          if (data) await addFileNow(data, r.name, false);
+          const e = S.entries[n]; if (!e) throw new Error('not read');
+          Object.assign(e, { id: r.id, fileKey: r.file, plate: r.plate, copies: r.copies, scale: r.scale, scaleManual: r.scaleManual, autoScaled: r.autoScaled });
+          if (r.extras) e.extras = Object.assign({}, EXTRA_DEFAULTS, r.extras);
+          for (const k of r.steps) { if (k === 'name') await addName(e, true); else await applyExtra(e, k); }
+          if (e.text) {
+            e.namesRaw = r.namesRaw; if (r.nameOpts) e.nameOpts = Object.assign({}, NAME_DEFAULTS, r.nameOpts); if (r.fontKey) e.fontKey = r.fontKey;
+            applyStyle(e); await updateNames(e);
+          }
+        } catch (err) { console.warn('not put back', r.name, err); if (!S.entries[n]) missing.push(r.name); }
+      }
+      S.nextId = Math.max(S.nextId, rec.nextId || 1);
+      S.ov = rec.ov || {}; S.manual = rec.manual || {}; S.slotEdits = rec.slotEdits || {}; S.plateView = rec.plateView || 0;
+      if (rec.spacing) $('spacing').value = rec.spacing;
+      $('rotate').checked = rec.rotate !== false; $('fname').value = rec.fname || '';
+      const manual = rec.process && [...$('process').options].some((o) => o.value === rec.process);
+      if (manual) $('process').value = rec.process;
+      S.autoProcess = !manual;
+      waitingScads = (rec.scads || []).filter((r) => files.get(r.file)).map((r) => ({ rec: r, data: files.get(r.file) }));
+      if ($('model').value === KEEP) printerChanged(); else { fillProcesses(); autoSlots(true); refresh(); }
+      const n = S.entries.length;
+      if (missing.length) setStatus(`Your last plate is back, except ${missing.join(', ')}. Add ${missing.length === 1 ? 'it' : 'them'} again.`, 'err');
+      else if (n) setStatus(`Your last plate is back: ${n} model${n === 1 ? '' : 's'}.`, 'ok');
+    } finally { main.classList.remove('busy'); store.set('ff.restoring', ''); }
+  }
+  // the OpenSCAD options come back after the plate, as reading them can take a few seconds
+  async function restoreScads() {
+    for (const w of waitingScads.slice()) {
+      try {
+        await loadScadEngine();
+        const r = w.rec, project = await SCAD.open(r.name, w.data.slice(0));
+        if (r.main && r.main !== project.main && project.mains.includes(r.main)) { project.main = r.main; await SCAD.readOptions(project); }
+        if (!waitingScads.includes(w)) continue; // the plate was cleared meanwhile
+        Object.assign(project.values, r.values);
+        const strs = project.params.filter((p) => p.type === 'string' && !p.options && !Array.isArray(p.initial));
+        S.scads.push({ id: S.nextId++, project, batchParam: r.batchParam, batchList: r.batchList, guess: strs[0] ? strs[0].name : '', results: r.results || [], warnings: [], fileKey: r.file, fileName: r.name, origin: w.data });
+        waitingScads = waitingScads.filter((x) => x !== w);
+        renderScads(); $('clearPlate').hidden = false;
+      } catch (e) { console.warn('OpenSCAD options not put back', e); }
+    }
+  }
+  const plateReady = (async () => {
+    try {
+      await presetsReady;
+      const saved = await PlateStore.load();
+      if (!saved || !(saved.rec.entries.length || saved.rec.scads.length)) return;
+      if (store.get('ff.restoring')) {
+        store.set('ff.restoring', ''); $('lastPlate').hidden = false;
+        $('bringBack').onclick = async () => { $('lastPlate').hidden = true; restoring = true; S.entries = []; S.scads = []; try { await restorePlate(saved); } finally { restoring = false; } savePlate(); restoreScads(); };
+        return;
+      }
+      await restorePlate(saved);
+      lastSaved = JSON.stringify(plateRecord().rec);
+    } catch (e) { console.warn('last plate not put back', e); }
+    finally { restoring = false; }
+  })();
+  plateReady.then(restoreScads);
 
   function setStatus(t, cls) { const s = $('status'); s.textContent = t; s.className = 'status' + (cls ? ' ' + cls : ''); }
   function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }

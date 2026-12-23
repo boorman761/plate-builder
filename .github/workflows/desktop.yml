@@ -42,12 +42,14 @@ jobs:
           JSZIP=$PWD/desktop/node_modules/jszip node tests/web/ui_options.js
           JSZIP=$PWD/desktop/node_modules/jszip node tests/web/ui_mine.js
           node tests/web/ui_home.js
+          node tests/web/ui_remember.js
       - name: Desktop app tests
         env: { ELECTRON: desktop/node_modules/electron/dist/electron }
         run: |
           xvfb-run -a node tests/desktop/smoke.js | tee smoke.txt
           CHROME=/usr/bin/google-chrome xvfb-run -a node tests/desktop/chrome_ext.js | tee -a smoke.txt
           xvfb-run -a node tests/desktop/claude_link.js | tee -a smoke.txt
+          xvfb-run -a node tests/desktop/remember.js | tee -a smoke.txt
           ! grep -q FAIL smoke.txt
 
   # The phone app (dist/web) on GitHub Pages: https://boorman761.github.io/plate-builder/

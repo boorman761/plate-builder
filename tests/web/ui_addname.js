@@ -6,10 +6,10 @@ const fs = require('fs'), path = require('path'), os = require('os');
 const FIX = path.join(__dirname, '..', 'fixtures');
 (async () => {
   const b = await chromium.launch({ executablePath: process.env.CHROME || undefined, args: ['--no-sandbox'] });
-  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, acceptDownloads: true });
+  const ctxOpts = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, acceptDownloads: true };
   const ok = (n, c) => console.log((c ? 'PASS ' : 'FAIL ') + n);
   for (const [file, want] of [[process.env.FRAME || path.join(FIX, 'frame.stl'), 'open space'], [path.join(FIX, 'plain-tag.stl'), 'on top']]) {
-    const pg = await ctx.newPage(); const errs = [];
+    const ctx = await b.newContext(ctxOpts), pg = await ctx.newPage(); const errs = []; // its own storage: a new page in the same one starts with the last plate
     pg.on('pageerror', (e) => errs.push(e.message));
     await pg.goto('http://localhost:' + (process.env.PORT || 8765) + '/index.html');
     await pg.selectOption('#model', process.env.MODEL || 'Creator 5 Pro');
@@ -31,7 +31,7 @@ const FIX = path.join(__dirname, '..', 'fixtures');
     await pg.click('[data-unname]'); await pg.waitForTimeout(500);
     ok(path.basename(file) + ': name removed', (await pg.locator('[data-addname]').count()) === 1 && !/one per name/.test(await pg.textContent('#files')));
     console.log('  errors:', errs);
-    await pg.close();
+    await ctx.close();
   }
   await b.close();
 })();

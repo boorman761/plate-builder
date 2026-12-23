@@ -66,6 +66,8 @@ node tests/web/ui_zip.js          # zips in Add files
 node tests/web/ui_slice.js "Creator 5 Pro"   # phone slicer
 xvfb-run -a node tests/desktop/smoke.js     # desktop app (Linux)
 xvfb-run -a node tests/desktop/claude_link.js   # the Claude connector driving the desktop app
+xvfb-run -a node tests/desktop/remember.js      # the plate comes back after closing the app
+node tests/web/ui_remember.js     # the plate comes back after a reload (phone)
 node tests/web/ui_mine.js         # your own OrcaSlicer / Flash Studio settings
 ```
 
