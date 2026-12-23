@@ -17,6 +17,7 @@ There are three ways to use it, all built from this one repository:
 ```
 core/         the engine, shared by everything
   core.js           reads 3MF/STL/OBJ, lays out the plate, writes Flashforge 3MF projects
+  zip.js            writes the finished 3MF, compressing a repeated mesh only once
   profiles.json     Flashforge printer, process and filament settings (generated)
   build_profiles.py regenerates profiles.json from the slicer repos (see the file for usage)
 web/          the app's page
@@ -68,6 +69,7 @@ xvfb-run -a node tests/desktop/smoke.js     # desktop app (Linux)
 xvfb-run -a node tests/desktop/claude_link.js   # the Claude connector driving the desktop app
 xvfb-run -a node tests/desktop/remember.js      # the plate comes back after closing the app
 node tests/web/ui_remember.js     # the plate comes back after a reload (phone)
+JSZIP=$PWD/desktop/node_modules/jszip node tests/big_plate.js   # ten copies of a 1-million-triangle model
 node tests/web/ui_mine.js         # your own OrcaSlicer / Flash Studio settings
 ```
 
