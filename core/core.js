@@ -643,17 +643,21 @@ const FF = (() => {
    * slotOf: function(entryIndex, filamentNo) -> slot number (1-based)
    * slots: [{colour, preset}]
    */
-  async function build({ entries, profiles, printer, processName, slots, slotOf, layoutRes, keepTemps, usedCount }) {
-    const out = new JSZip();
+  async function build({ entries, profiles, printer, processName, slots, slotOf, layoutRes, keepTemps, usedCount, onProgress }) {
+    const zipOut = typeof ZIPOUT !== 'undefined' ? ZIPOUT : require('./zip.js');
+    const files = [], file = (name, ...pieces) => files.push({ name, pieces });
     let nextId = 1; const nid = () => nextId++;
-    const subFiles = new Map();   // outPath -> {objects: [...strings]}
+    const subFiles = new Map();   // outPath -> [[text before the mesh, mesh key], ...]
+    const meshes = new Map();     // mesh key -> makes its text; copies with the same mesh share a key, so it's made and compressed once
     const mainObjs = [], items = [], msObjs = [], plateInst = [];
     const objKey = new Map();     // `${ei}|${oid}` -> {newId, instCount}
     const subIdMap = new Map();   // `${ei}|${path}|${id}` -> new id
     let identify = 100;
     const base = entries.find((e) => e.src.project);
     const targetProcess = printer.keep ? null : preset(profiles, 'process', processName);
-    const filMapFor = (ei) => (k) => (k > 0 ? slotOf(ei, k) : k);
+    // read once: the plate can be changed on the page while this is still writing
+    const filMaps = entries.map((e, ei) => Array.from({ length: 65 }, (_, k) => (k > 0 ? slotOf(ei, k) : k)));
+    const filMapFor = (ei) => (k) => filMaps[ei][k] ?? 1;
 
     for (const pl of layoutRes.placements) {
       // every part on the plate is its own object with its own copy of the mesh: some slicers (Flash Studio) stack
@@ -671,16 +675,20 @@ const FF = (() => {
           const outPath = `3D/Objects/s${pl.ei + 1}_${basename(l.path).replace(/[^\w.-]/g, '_')}`;
           if (!sid) {
             sid = nid(); subIdMap.set(sk, sid);
-            let mesh = l.obj.inner;
             // personalised: this copy's name in place of the original text
             const pe = e.personal, copy = pl.key ? +String(pl.key).split('|')[2] || 0 : 0;
-            if (pe && oid === pe.oid && l.id === pe.partId) { const nm = pe.names[copy]; const x = nm && pe.meshFor(nm); if (x) mesh = x; }
-            if (/\b(pid|pindex|p1|p2|p3)="/.test(mesh)) mesh = mesh.replace(/\s(?:pid|pindex|p1|p2|p3)="[^"]*"/g, '');
-            mesh = mesh.replace(/\sslic3rpe:custom_supports="/g, ' paint_supports="').replace(/\sslic3rpe:custom_seam="/g, ' paint_seam="');
-            mesh = mesh.replace(paintAttrRe, (m, hex) => 'paint_color="' + walkPaint(hex, (st) => (st > 0 ? map(st) : 0)) + '"');
-            mesh = mesh.replace(/\s[\w]+:(?!UUID)[\w-]+="[^"]*"/g, (m) => (/^\s(?:paint_|p:)/.test(m) ? m : ''));
+            const nm = pe && oid === pe.oid && l.id === pe.partId ? pe.names[copy] : '';
+            const mk = JSON.stringify([pl.ei, l.path, l.id, nm || '']);
+            if (!meshes.has(mk)) { const from = (nm && pe.meshFor(nm)) || l.obj.inner; meshes.set(mk, () => {
+              let mesh = from;
+              if (/\b(pid|pindex|p1|p2|p3)="/.test(mesh)) mesh = mesh.replace(/\s(?:pid|pindex|p1|p2|p3)="[^"]*"/g, '');
+              mesh = mesh.replace(/\sslic3rpe:custom_supports="/g, ' paint_supports="').replace(/\sslic3rpe:custom_seam="/g, ' paint_seam="');
+              mesh = mesh.replace(paintAttrRe, (m, hex) => 'paint_color="' + walkPaint(hex, (st) => (st > 0 ? map(st) : 0)) + '"');
+              mesh = mesh.replace(/\s[\w]+:(?!UUID)[\w-]+="[^"]*"/g, (m) => (/^\s(?:paint_|p:)/.test(m) ? m : ''));
+              return mesh.trim();
+            }); }
             if (!subFiles.has(outPath)) subFiles.set(outPath, []);
-            subFiles.get(outPath).push(`  <object id="${sid}" p:UUID="${uuid()}" type="model">\n${mesh.trim()}\n  </object>`);
+            subFiles.get(outPath).push([`  <object id="${sid}" p:UUID="${uuid()}" type="model">\n`, mk]);
           }
           comps.push(`    <component p:path="/${outPath}" objectid="${sid}" p:UUID="${uuid()}" transform="${fmtT(l.M)}"/>`);
         }
@@ -713,36 +721,38 @@ ${items.join('\n')}
  </build>
 </model>
 `;
-    out.file('3D/3dmodel.model', mainXml);
+    file('3D/3dmodel.model', mainXml);
     const relLines = [];
     let r = 1;
+    const packed = new Map();
     for (const [p, objs] of subFiles) {
-      out.file(p, `<?xml version="1.0" encoding="UTF-8"?>
+      const pieces = [`<?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" requiredextensions="p">
  <metadata name="BambuStudio:3mfVersion">1</metadata>
  <resources>
-${objs.join('\n')}
- </resources>
- <build/>
-</model>
-`);
+`];
+      for (const [open, mk] of objs) {
+        if (!packed.has(mk)) { packed.set(mk, await zipOut.piece(meshes.get(mk)())); if (onProgress) onProgress(packed.size, meshes.size); }
+        pieces.push(open, packed.get(mk), '\n  </object>\n');
+      }
+      file(p, ...pieces, ' </resources>\n <build/>\n</model>\n');
       relLines.push(` <Relationship Target="/${p}" Id="rel-${r++}" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>`);
     }
-    out.file('3D/_rels/3dmodel.model.rels', `<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n${relLines.join('\n')}\n</Relationships>\n`);
-    out.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n <Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n</Relationships>\n`);
-    out.file('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\n <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>\n <Default Extension="png" ContentType="image/png"/>\n <Default Extension="gcode" ContentType="text/x.gcode"/>\n</Types>\n`);
+    file('3D/_rels/3dmodel.model.rels', `<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n${relLines.join('\n')}\n</Relationships>\n`);
+    file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n <Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n</Relationships>\n`);
+    file('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\n <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>\n <Default Extension="png" ContentType="image/png"/>\n <Default Extension="gcode" ContentType="text/x.gcode"/>\n</Types>\n`);
 
     const plateBlocks = [];
     for (let p = 0; p < Math.max(1, layoutRes.plateCount); p++) {
       const inst = plateInst.filter((x) => x.plate === p).map((x) => `    <model_instance>\n      <metadata key="object_id" value="${x.obj}"/>\n      <metadata key="instance_id" value="${x.inst}"/>\n      <metadata key="identify_id" value="${x.identify}"/>\n    </model_instance>`);
       plateBlocks.push(`  <plate>\n    <metadata key="plater_id" value="${p + 1}"/>\n    <metadata key="plater_name" value=""/>\n    <metadata key="locked" value="false"/>\n${inst.join('\n')}\n  </plate>`);
     }
-    out.file('Metadata/model_settings.config', `<?xml version="1.0" encoding="UTF-8"?>\n<config>\n${msObjs.join('\n')}\n${plateBlocks.join('\n')}\n</config>\n`);
+    file('Metadata/model_settings.config', `<?xml version="1.0" encoding="UTF-8"?>\n<config>\n${msObjs.join('\n')}\n${plateBlocks.join('\n')}\n</config>\n`);
 
     const proj = printer.keep ? buildKeepProject(base.src.project, slots, layoutRes) : buildProject(profiles, printer, processName, slots, base && base.src.project, layoutRes, { keepTemps, usedCount });
     const { cfg, changed } = proj;
-    out.file('Metadata/project_settings.config', JSON.stringify(cfg, null, 4));
-    const blob = await out.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 }, mimeType: 'model/3mf' });
+    file('Metadata/project_settings.config', JSON.stringify(cfg, null, 4));
+    const blob = new Blob(await zipOut.write(files), { type: 'model/3mf' });
     return { blob, changed, report: Object.assign({ base: base ? base.src.title : '', baseMade: base ? base.src.made : null }, proj) };
   }
 

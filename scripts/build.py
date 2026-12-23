@@ -24,7 +24,7 @@ def build_web(addon):
     out = P('dist', 'web')
     shutil.rmtree(out, ignore_errors=True); os.makedirs(out)
     profiles = read('core', 'profiles.json').replace('</', '<\\/')
-    html = read('web', 'app.html').replace('__PROFILES__', profiles).replace('__CORE__', read('core', 'core.js'))
+    html = read('web', 'app.html').replace('__PROFILES__', profiles).replace('__CORE__', '\n'.join([read('web', 'vendor', 'pako', 'pako_deflate.min.js'), read('core', 'zip.js'), read('core', 'core.js')]))
     open(os.path.join(out, 'index.html'), 'w', encoding='utf-8').write(html)
     shutil.copy(P('web', 'slice-worker.js'), out)
     for lib in os.listdir(P('web', 'vendor')):

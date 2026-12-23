@@ -1635,7 +1635,8 @@ __CORE__
     try {
       const A = buildArgs();
       await personalReady();
-      const { blob, report } = await FF.build({ entries: S.entries, profiles: PROFILES, printer: A.p, processName: A.processName, slots: A.useSlots, slotOf: A.slotOf, layoutRes: S.layout, keepTemps: A.keepTemps, usedCount: A.usedCount });
+      const { blob, report } = await FF.build({ entries: S.entries, profiles: PROFILES, printer: A.p, processName: A.processName, slots: A.useSlots, slotOf: A.slotOf, layoutRes: S.layout, keepTemps: A.keepTemps, usedCount: A.usedCount,
+        onProgress: (n, of) => { if (of > 1) setStatus(`Building… ${n} of ${of} parts`); } });
       renderReport(report, A.p, A.useSlots);
       await deliver(blob, outName() + '.3mf', 'model/3mf', '3mf');
       if (blob.size > 40 * 1048576) setStatus(`${$('status').textContent} It's a big file (${Math.round(blob.size / 1048576)} MB) because these models are very detailed, so the slicer may take a minute to open it.`, 'ok');
