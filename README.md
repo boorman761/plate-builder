@@ -64,6 +64,7 @@ node tests/web/ui_scad.js         # OpenSCAD customiser: options, a batch of nam
 node tests/web/ui_print.js "Creator 5 Pro"   # send to printer (mock printer)
 node tests/web/ui_zip.js          # zips in Add files
 node tests/web/ui_slice.js "Creator 5 Pro"   # phone slicer
+node tests/web/ui_toolchange.js   # colour changes on the Creator 5 match Flash Studio
 xvfb-run -a node tests/desktop/smoke.js     # desktop app (Linux)
 xvfb-run -a node tests/desktop/claude_link.js   # the Claude connector driving the desktop app
 node tests/web/ui_mine.js         # your own OrcaSlicer / Flash Studio settings

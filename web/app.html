@@ -1734,7 +1734,8 @@ __CORE__
   // Printers with a toolhead per colour (Creator 5), done the way Flash Studio's profile asks:
   //  - ooze prevention: a toolhead that isn't printing waits at its standby temperature (80 °C cooler), so it doesn't
   //    drip while parked, and heats back up shortly before it's needed;
-  //  - the prime tower prints at a sensible speed (this engine prints it at about 20 mm/s).
+  //  - the prime tower prints at a sensible speed (this engine prints it at about 20 mm/s);
+  //  - the moves around each change keep the nozzle off the print and empty until it's at the tower (toolchangeMoves).
   function toolheadGcode(g, cfg, stats) {
     const full = (i) => +(cfg.nozzle_temperature || [])[i] || +(cfg.nozzle_temperature || [210])[0] || 210;
     const delta = Math.abs(+cfg.standby_temperature_delta || 80);
@@ -1750,6 +1751,7 @@ __CORE__
       if (/^; ?(WIPE_TOWER_END|CP TOOLCHANGE END)|^;TYPE:(?!Prime)|^; FEATURE: (?!Prime)/.test(l)) { inTower = false; continue; }
       if (inTower && /^G1 /.test(l)) lines[i] = l.replace(/F(\d+(?:\.\d+)?)/, (m, f) => (+f < TOWER_F ? 'F' + TOWER_F : m));
     }
+    lines = toolchangeMoves(lines, cfg);
     // 2. ooze prevention
     const changes = []; // { i, tool }
     for (let i = 0; i < lines.length; i++) { const m = /^T(\d+)\s*$/.exec(lines[i]); if (m) changes.push({ i, tool: +m[1] }); }
@@ -1770,16 +1772,79 @@ __CORE__
       // heat the next toolhead about HEAT_AHEAD seconds earlier, but not before it was put on standby
       let j = i; while (j > lastOff[tool] + 1 && t[i] - t[j] < HEAT_AHEAD) j--;
       add(j, `M104 S${full(tool)} T${tool} ; heat toolhead ${tool + 1} for the next colour`);
-      add(i, `M109 S${full(tool)} T${tool}`);
-      // the toolhead just finished with cools to standby once the new one has taken over
-      add(i + 1, `M104 S${standby(cur)} T${cur} ; standby toolhead ${cur + 1}`);
-      lastOff[cur] = i + 1; cur = tool;
+      // as Flash Studio does: the toolhead just finished with cools to standby, and any wait for heat comes after the
+      // swap (waiting before it left the old nozzle hot, sitting on the print)
+      add(i, `M104 S${standby(cur)} T${cur} ; standby toolhead ${cur + 1}`);
+      add(i + 1, `M109 S${full(tool)} T${tool}`);
+      lastOff[cur] = i; cur = tool;
     }
     const out = [];
     for (let i = 0; i < lines.length; i++) { if (ins.has(i)) out.push(...ins.get(i)); out.push(lines[i]); }
     // time: moves, plus a little for each change (most of the heating happens while printing)
     if (!stats.time_estimate) { const tt = moveTime(out); stats.time_rough = tt[tt.length - 1] + (changes.length - 1) * 12; }
     return out.join('\n');
+  }
+  // The moves around a toolhead change, in the order Flash Studio makes them (GCode::set_extruder and
+  // WipeTower2::toolchange_Change in its source). This engine only retracts 0.8 mm, primes the new nozzle right over the
+  // print and then drags it to the tower without lifting, which leaves blobs and strings. Instead:
+  //   retract by the toolchange length (3 mm), wipe back over the last line, lift, change, travel lifted to the tower,
+  //   lower, and only then prime (3 - 0.8 = 2.2 mm; nothing for a toolhead that hasn't printed yet).
+  function toolchangeMoves(lines, cfg) {
+    const num = (k, i, d) => { const a = [].concat(cfg[k] === undefined ? [] : cfg[k]), v = parseFloat(a[i] === undefined ? a[0] : a[i]); return isNaN(v) ? d : v; };
+    const travel = num('travel_speed', 0, 500);
+    const wipeSpeed = String([].concat(cfg.wipe_speed)[0]).endsWith('%') ? travel * num('wipe_speed', 0, 80) / 100 : num('wipe_speed', 0, 200);
+    const TRAVEL_F = Math.round(travel * 60), WIPE_F = Math.round(wipeSpeed * 60);
+    const words = (l) => { const w = {}; for (const m of l.split(';')[0].matchAll(/([XYZEF])(-?[\d.]+)/g)) w[m[1]] = +m[2]; return w; };
+    const out = [], parked = new Set(); // toolheads put away retracted
+    let x = 0, y = 0, z = 0, tool = null;
+    let path = [];     // points of the line being printed, for the wipe
+    let change = null; // set from a toolhead change until the new toolhead first prints
+    for (const l of lines) {
+      const T = /^T(\d+)\s*$/.exec(l);
+      if (T) {
+        const next = +T[1];
+        if (tool !== null && next !== tool) {
+          const len = num('retract_length_toolchange', tool, 3), was = num('retraction_length', tool, 0.8);
+          const F = Math.round(num('retraction_speed', tool, 30) * 60);
+          // the engine's own short retraction becomes the full toolchange one
+          let r = out.length - 1; while (r >= 0 && !/^G[01] /.test(out[r])) r--;
+          const own = r >= 0 && /^G1 E-[\d.]+/.test(out[r]) ? -words(out[r]).E : 0;
+          const moves = [`G1 E-${Math.max(len, own || was).toFixed(4)} F${F} ; retract for toolchange`];
+          let left = num('wipe', tool, 0) ? num('wipe_distance', tool, 0) : 0;
+          for (let k = path.length - 2; k >= 0 && left > 0.01; k--) {
+            const a = path[k + 1], b = path[k], d = Math.hypot(b[0] - a[0], b[1] - a[1]); if (d < 1e-4) continue;
+            const t = Math.min(1, left / d); left -= d;
+            moves.push(`G1 X${(a[0] + (b[0] - a[0]) * t).toFixed(3)} Y${(a[1] + (b[1] - a[1]) * t).toFixed(3)} F${WIPE_F} ; wipe`);
+          }
+          const up = z + num('z_hop', tool, 0.4);
+          moves.push(`G1 Z${up.toFixed(3)} F${TRAVEL_F} ; lift for toolchange`);
+          if (own) out.splice(r, 1, ...moves); else out.push(...moves);
+          parked.add(tool);
+          change = { up, f: 0, hop: num('z_hop', next, 0.4) };
+        }
+        tool = next; path = []; out.push(l); continue;
+      }
+      if (!/^G[01] /.test(l)) { out.push(l); continue; }
+      const w = words(l), xy = w.X !== undefined || w.Y !== undefined, prints = xy && w.E > 0;
+      const nx = w.X === undefined ? x : w.X, ny = w.Y === undefined ? y : w.Y;
+      if (w.Z !== undefined) z = w.Z;
+      if (change) {
+        if (w.F) change.f = w.F;
+        if (prints) { // at the tower (or the print, without one): lower, prime, carry on
+          out.push(`G1 Z${z.toFixed(3)} F${TRAVEL_F}`);
+          const back = parked.has(tool) ? num('retract_length_toolchange', tool, 3) + num('retract_restart_extra_toolchange', tool, 0) : 0;
+          if (back > 0) out.push(`G1 E${back.toFixed(4)} F${Math.round((num('deretraction_speed', tool, 0) || num('retraction_speed', tool, 30)) * 60)} ; prime after toolchange`);
+          if (!w.F && change.f) out.push(`G1 F${change.f}`);
+          parked.delete(tool); change = null; out.push(l);
+        } else if (xy) {
+          if (z + change.hop > change.up + 1e-4) { change.up = z + change.hop; out.push(`G1 Z${change.up.toFixed(3)} F${TRAVEL_F}`); }
+          out.push(`G0 X${nx.toFixed(3)} Y${ny.toFixed(3)} F${TRAVEL_F}${l.includes(';') ? ' ' + l.slice(l.indexOf(';')) : ''}`);
+        } // its own up, down and prime moves are replaced by the ones above
+      } else out.push(l);
+      if (prints) { if (!path.length) path.push([x, y]); path.push([nx, ny]); } else if (xy) path = [];
+      x = nx; y = ny;
+    }
+    return out;
   }
 
   $('slice').onclick = async () => {
