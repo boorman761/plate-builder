@@ -39,7 +39,36 @@ const SCAD = (() => {
       try { extraFonts.push({ path: '/fonts/' + f, data: new Uint8Array(await (await fetch('fonts/' + f)).arrayBuffer()) }); } catch (e) {}
     }
   }
-  function addFont(name, data, family) { extraFonts.push({ path: '/fonts/user-' + name.replace(/[^\w.-]/g, '_'), data: new Uint8Array(data), family }); }
+  // Which fonts a model asks for with these values. OpenSCAD says nothing when it doesn't have a font (it quietly
+  // uses another one), so the names come from the model itself: [{ family, sure }]. sure = it's certainly meant as
+  // a font; the rest are other texts in the model that could be one. Fonts already loaded are left out.
+  const squash = (t) => String(t).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const GENERIC = new Set(['sans', 'sansserif', 'serif', 'mono', 'monospace']);
+  async function wantedFonts(project, values) {
+    if (!usesText(project.files)) return [];
+    const have = new Set(extraFonts.map((f) => squash(f.family || '')));
+    await ownFonts();
+    for (const f of [...await fonts(), ...extraFonts]) { const base = f.path.split('/').pop().replace(/\.\w+$/, ''); have.add(squash(base)); have.add(squash(base.split('-')[0])); }
+    const want = new Map(), params = new Map(project.params.map((p) => [p.name, p]));
+    const note = (text, name) => {
+      const family = String(text).split(/[:,]/)[0].trim(), key = squash(family);
+      if (family.length > 60 || !/\p{L}/u.test(family) || GENERIC.has(key) || (key && have.has(key))) return;
+      const sure = /:\s*style\s*=/i.test(text) || (/font/i.test(name) && !/style|weight|size|colou?r/i.test(name));
+      const id = family.toLowerCase(), old = want.get(id);
+      want.set(id, { family, sure: sure || !!(old && old.sure) });
+    };
+    for (const f of project.files) {
+      if (!/\.scad$/i.test(f.path)) continue;
+      const text = (typeof f.data === 'string' ? f.data : new TextDecoder().decode(f.data)).replace(/"(?:[^"\\]|\\.)*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === '"' ? m : ' '));
+      for (const m of text.matchAll(/(?:([\w$]+)\s*=\s*)?"((?:[^"\\]|\\.)*)"/g)) {
+        if (f.path === project.main && m[1] && params.has(m[1])) continue; // an option: its chosen value counts, below
+        note(m[2], m[1] || '');
+      }
+    }
+    for (const p of project.params) { const v = values[p.name]; if (typeof v === 'string') note(v, p.name); }
+    return [...want.values()];
+  }
+  function addFont(name, data, family) { extraFonts.push({ path: '/fonts/user-' + extraFonts.length + '-' + name.replace(/[^\w.-]/g, '_'), data: new Uint8Array(data), family }); }
 
   // which libraries a model's files ask for
   function wantedLibs(files) {
@@ -174,11 +203,9 @@ const SCAD = (() => {
     if (!off.faces.length) throw Object.assign(new Error('the model came out empty with these options'), { log: r.log });
     const { parts, filaments } = toParts(off, title);
     const data = await FF.projectFromMeshes({ title, filaments, parts });
-    const missingFonts = [...new Set(r.log.map((l) => (/Can't get font (.+?) in file/.exec(l) || [])[1]).filter(Boolean).map((f) => f.trim()))];
-    return { data, log: r.log, warnings, missingFonts };
+    return { data, log: r.log, warnings };
   }
 
-  const hasFont = (name) => extraFonts.some((f) => f.family === name);
-  return { open, readOptions, build, define, parseOff, toParts, addFont, hasFont, LIBS };
+  return { open, readOptions, build, define, parseOff, toParts, addFont, wantedFonts, LIBS };
 })();
 if (typeof module !== 'undefined') module.exports = SCAD;

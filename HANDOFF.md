@@ -31,6 +31,4 @@ Snowman family (item 1): version 2 built 19 Dec (hanger loop, names inside the b
 - If the hanger hole comes out filled or the loop mesh is broken: remake ring+stem, union, subtract L_hat/L_brim/L_black/L_face, then clip z>=0 (don't use holes_fill on it).
 
 ## Known gaps worth fixing
-- The Downloads watcher adds a file a second time when the Claude connector also adds it (seen with the .scad files).
-- In OpenSCAD models, fonts not in the wasm's fonts.zip (e.g. Segoe Script) didn't get fetched from Windows when added through the connector; the names fell back to a plain font.
 - "Use my saved slicer settings" lists an AD5M preset while the printer is the Creator 5 Pro (harmless, but confusing in plate_status).

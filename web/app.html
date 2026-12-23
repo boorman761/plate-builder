@@ -451,7 +451,13 @@ __CORE__
   }, 0);
 
   // ---------- files ----------
-  async function addFile(data, name, remember) {
+  const adding = new Set(); // files being added now: { data, done }
+  function addFile(data, name, remember, origin) {
+    const job = { data, done: addFileNow(data, name, remember, origin).finally(() => adding.delete(job)) };
+    adding.add(job); return job.done;
+  }
+  // origin: the zip a model came out of
+  async function addFileNow(data, name, remember, origin) {
     // settings saved from the PC app (File → Save my slicer settings for the phone)
     if (/\.json$/i.test(name)) {
       let j = null; try { j = JSON.parse(new TextDecoder().decode(data)); } catch (e) {}
@@ -470,7 +476,7 @@ __CORE__
         if (names.some((n) => /\.scad$/i.test(n))) return addScad(data, name, remember);
         const models = names.filter((n) => /\.(3mf|stl|obj)$/i.test(n));
         if (!models.length) { setStatus(`${name} has no 3MF, STL, OBJ or OpenSCAD files in it.`, 'err'); return; }
-        for (const n of models) await addFile(await z.files[n].async('arraybuffer'), n.split('/').pop(), false);
+        for (const n of models) await addFile(await z.files[n].async('arraybuffer'), n.split('/').pop(), false, data);
         if (remember) Recent.save({ id: name + '|' + data.byteLength, name, title: name.replace(/\.zip$/i, ''), designer: '', added: Date.now(), data, thumb: '' }).then(renderRecent);
         return;
       }
@@ -481,7 +487,7 @@ __CORE__
       const src = await FF.readAny(data.slice(0), name);
       if (!src.items.length) throw new Error('No printable objects found.');
       const firstPlate = src.plateIds.length > 1 ? src.plateIds[0] : 'all';
-      S.entries.push({ id: S.nextId++, src, plate: firstPlate, copies: 1, scale: 100, text: FF.textParts(src)[0] || null, personal: null, fileData: data.slice(0) });
+      S.entries.push({ id: S.nextId++, src, plate: firstPlate, copies: 1, scale: 100, text: FF.textParts(src)[0] || null, personal: null, fileData: data.slice(0), origin: origin || null });
       setStatus('');
       if (remember) Recent.save({ id: name + '|' + data.byteLength, name, title: src.title, designer: src.meta.Designer || '', added: Date.now(), data, thumb: src.thumbs[src.plateIds[0]] || '' }).then(renderRecent);
     } catch (e) {
@@ -582,7 +588,7 @@ __CORE__
       const project = await SCAD.open(name, data.slice(0));
       const strs = project.params.filter((p) => p.type === 'string' && !p.options && !Array.isArray(p.initial));
       const batch = strs.find((p) => /name|text|label|word|line|message/i.test(p.name)) || null;
-      const sc = { id: S.nextId++, project, batchParam: '', batchList: '', guess: batch ? batch.name : (strs[0] ? strs[0].name : ''), results: [], warnings: [] };
+      const sc = { id: S.nextId++, project, batchParam: '', batchList: '', origin: data, guess: batch ? batch.name : (strs[0] ? strs[0].name : ''), results: [], warnings: [] };
       S.scads.push(sc);
       if (remember) Recent.save({ id: name + '|' + data.byteLength, name, title: project.name, designer: 'OpenSCAD', added: Date.now(), data, thumb: '' }).then(renderRecent);
       renderScads();
@@ -645,17 +651,14 @@ __CORE__
         const title = pr.name + (list[k] !== null ? ' – ' + list[k] : '');
         setStatus(list.length > 1 ? `Making ${k + 1} of ${list.length}: ${list[k]}…` : `Making ${pr.name}…`);
         try {
-          let r = await SCAD.build(pr, vals, title);
-          // on the PC, fonts the model names (Arial, Segoe UI…) can come from Windows
-          if (r.missingFonts && r.missingFonts.length && typeof window.pbDesktopFont === 'function') {
-            let added = 0;
-            for (const f of r.missingFonts) {
-              const fam = f.split(':')[0].trim(); if (!fam || SCAD.hasFont(fam)) continue;
-              const buf = await window.pbDesktopFont(fam).catch(() => null);
-              if (buf) { SCAD.addFont(fam + '.ttf', buf.buffer ? buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) : buf, fam); added++; }
-            }
-            if (added) r = await SCAD.build(pr, vals, title);
+          // on the PC, fonts the model names (Arial, Segoe Script…) come from Windows
+          for (const { family, sure } of await SCAD.wantedFonts(pr, vals)) {
+            const faces = typeof window.pbDesktopFontFaces === 'function' ? await window.pbDesktopFontFaces(family).catch(() => []) : [];
+            faces.forEach((buf, n) => SCAD.addFont(`${family}-${n}.ttf`, buf, family));
+            const w = `The font “${family}” isn’t available here, so another one was used. Add its font file, or choose another font.`;
+            if (!faces.length && sure && !sc.warnings.includes(w)) sc.warnings.push(w);
           }
+          const r = await SCAD.build(pr, vals, title);
           for (const w of r.warnings) if (!sc.warnings.includes(w)) sc.warnings.push(w);
           const before = S.entries.length;
           await addFile(r.data, title + '.3mf', false);
@@ -689,9 +692,9 @@ __CORE__
     }
     if (t.dataset.scadfont && t.files[0]) {
       const f = t.files[0], buf = await f.arrayBuffer();
-      SCAD.addFont(f.name, buf, f.name.replace(/\.(ttf|otf)$/i, ''));
       let fam = f.name.replace(/\.(ttf|otf)$/i, '');
       try { await loadTextEngine(); const font = opentype.parse(buf); fam = font.getEnglishName('preferredFamily') || font.getEnglishName('fontFamily') || fam; } catch (e) {}
+      SCAD.addFont(f.name, buf, fam);
       if (!SCAD_FONTS.includes(fam)) SCAD_FONTS.push(fam);
       renderScads(); setStatus(`Added the font “${fam}”. Type that name in the font option.`, 'ok');
     }
@@ -1957,6 +1960,7 @@ __CORE__
   // ---------- for Claude (the PC app's Claude connector calls these) ----------
   // Plain functions taking and returning plain data, so the same steps a person takes can be asked for in words.
   const apiEntry = (i) => { const e = S.entries[+i]; if (!e) throw new Error(`there's no model ${+i + 1} on the plate (there ${S.entries.length === 1 ? 'is 1' : 'are ' + S.entries.length})`); return e; };
+  const sameBytes = (a, b) => { if (!a || a.byteLength !== b.byteLength) return false; const x = new Uint8Array(a), y = new Uint8Array(b); for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false; return true; };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   function apiModel(e, i) {
     return { number: i + 1, title: e.src.title, file: e.src.fileName, copies: e.copies, sizePercent: +e.scale, shrunkToFit: !!e.autoScaled,
@@ -1995,11 +1999,19 @@ __CORE__
       $('process').value = o.value; S.autoProcess = false; refresh(); return this.status();
     },
     setUseMySettings({ on }) { $('useMine').checked = !!on; $('useMine').onchange(); return this.status(); },
-    async addFile({ name, base64 }) {
+    // fromDownloads: the PC app has already sent this same file here itself, from the Downloads folder
+    async addFile({ name, base64, fromDownloads }) {
       const bin = atob(base64), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      const notes = () => { const sc = S.scads.find((x) => sameBytes(x.origin, u8.buffer)); return sc && sc.warnings.length ? { notes: sc.warnings.slice(0, 6) } : {}; };
+      if (fromDownloads) {
+        for (const job of [...adding]) if (sameBytes(job.data, u8.buffer)) await job.done.catch(() => {});
+        await sleep(300);
+        const there = S.entries.some((e) => sameBytes(e.origin || e.fileData, u8.buffer)) || S.scads.some((sc) => sameBytes(sc.origin, u8.buffer) && S.entries.some((e) => sc.results.includes(e.id)));
+        if (there) return { added: 0, alreadyThere: true, ...notes(), ...this.status(), message: `${name} is already on the plate: Plate Builder picked it up from the Downloads folder. For more of them, use copies.` };
+      }
       const before = S.entries.length;
       await addFile(u8.buffer, name, true); filesChanged(); await sleep(300);
-      return { added: S.entries.length - before, message: $('status').textContent.trim(), ...this.status() };
+      return { added: S.entries.length - before, message: $('status').textContent.trim(), ...notes(), ...this.status() };
     },
     removeModel({ number }) { apiEntry(number - 1); S.entries.splice(number - 1, 1); filesChanged(); return this.status(); },
     clearPlate() { S.entries.length = 0; filesChanged(); return this.status(); },

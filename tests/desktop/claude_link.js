@@ -56,5 +56,43 @@ const ok = (n, c) => console.log((c ? 'PASS ' : 'FAIL ') + n);
   ok('Opened in OrcaSlicer from the Microsoft Store', fs.existsSync(opened) && /\.3mf/.test(fs.readFileSync(opened, 'utf8')));
   const bad = await rpc('tools/call', { name: 'remove_model', arguments: { number: 5 } });
   ok('Clear error for a wrong number', bad.result.isError && /no model 5/.test(bad.result.content[0].text));
+
+  // the same file, seen by the Downloads watcher and added by Claude: once on the plate, whichever comes first
+  const dl = await app.evaluate(({ app }) => app.getPath('downloads')); fs.mkdirSync(dl, { recursive: true });
+  const count = async () => (await tool('plate_status')).models.length, settle = () => new Promise((r) => setTimeout(r, 4500));
+  await settle(); await tool('clear_plate');
+  const one = path.join(dl, 'one.stl'); fs.copyFileSync(path.join(FIX, 'star.stl'), one);
+  await tool('add_model', { path: one }); await settle();
+  ok('Claude first, then the watcher: added once', (await count()) === 1);
+  fs.writeFileSync(path.join(dl, 'one again.stl'), fs.readFileSync(one)); await settle();
+  ok('Downloaded again later: added again', (await count()) === 2);
+  await tool('clear_plate');
+  const two = path.join(dl, 'things.zip'); fs.copyFileSync(path.join(FIX, 'things.zip'), two); await settle();
+  const n2 = await count(), again = await tool('add_model', { path: two });
+  ok('Watcher first, then Claude: added once', n2 > 0 && again.added === 0 && again.alreadyThere === true && (await count()) === n2);
+  await tool('add_model', { path: two });
+  ok('Asked for a second time: added again', (await count()) === n2 * 2);
+  await tool('clear_plate');
+  const three = path.join(dl, 'pyr.obj'); fs.copyFileSync(path.join(FIX, 'pyr.obj'), three); await settle(); await tool('clear_plate');
+  ok('Taken off the plate since: Claude can add it', (await tool('add_model', { path: three })).added === 1);
+  await tool('clear_plate');
+  // OpenSCAD: a font only this PC has, in the style the model asks for
+  const family = process.env.TEST_FONT || 'DejaVu Sans';
+  const scad = (font) => fs.readFileSync(path.join(FIX, 'name-keyring.scad'), 'utf8').replace('Liberation Sans:style=Bold', font);
+  const kr = path.join(dl, 'keyring.scad'); fs.writeFileSync(kr, scad(family + ':style=Bold'));
+  const made = await tool('add_model', { path: kr }); await settle();
+  ok('OpenSCAD: Claude and the watcher add it once', made.added === 1 && (await count()) === 1 && (await win.locator('.scad').count()) === 1);
+  ok('OpenSCAD: no font warning', !made.notes);
+  const sizes = await win.evaluate(async ({ family, src }) => {
+    const pr = await SCAD.open('t.scad', new TextEncoder().encode(src).buffer), out = [];
+    const width = async (font) => { const r = await SCAD.build(pr, Object.assign({}, pr.values, { font }), 't'); const s = await FF.readAny(r.data, 't.3mf'), b = FF.bboxOf(s, s.items[0].oid, s.items[0].T); return +(b.x1 - b.x0).toFixed(2); };
+    for (const f of [family + ':style=Bold', family, 'Liberation Mono:style=Bold']) out.push(await width(f));
+    return out;
+  }, { family, src: scad(family) });
+  console.log('    widths: bold', sizes[0], 'regular', sizes[1], 'old stand-in (Liberation Mono)', sizes[2]);
+  ok('OpenSCAD: the PC font is used, bold and regular', new Set(sizes).size === 3);
+  const ns = path.join(dl, 'nofont.scad'); fs.writeFileSync(ns, scad('No Such Font:style=Bold'));
+  const nf = await tool('add_model', { path: ns });
+  ok('OpenSCAD: says when a font is missing', nf.added === 1 && (nf.notes || []).some((t) => /No Such Font/.test(t)));
   srv.kill(); await app.close();
 })().catch((e) => { console.error(e); process.exit(1); });

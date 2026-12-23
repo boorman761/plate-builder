@@ -9,6 +9,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const http = require('http');
+const crypto = require('crypto');
 
 const DEV = !app.isPackaged;
 const WEB = DEV ? path.join(__dirname, '..', '..', 'dist', 'web') : path.join(process.resourcesPath, 'web');
@@ -221,6 +222,11 @@ async function openInSlicer(file, id) {
 let watcher = null;
 const seen = new Map();
 const startedAt = Date.now();
+// A file saved in Downloads can also be added by Claude's connector. Both ways are remembered by content,
+// so whichever comes second doesn't put the same model on the plate again.
+const contentId = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+const addedByClaude = new Map(); // content → when
+const addedFromDownloads = new Set();
 function watchDownloads(on) {
   if (watcher) { watcher.close(); watcher = null; }
   if (!on) return;
@@ -243,8 +249,12 @@ function pickUp(file) {
   setTimeout(() => {
     let st2; try { st2 = fs.statSync(file); } catch (e) { return; }
     if (st2.size !== st.size) return pickUp(file);
+    if (seen.get(file) === key) return;
     seen.set(file, key);
-    sendFiles([{ name: path.basename(file), data: fs.readFileSync(file) }], 'from your Downloads folder');
+    const data = fs.readFileSync(file), id = contentId(data);
+    if (addedByClaude.get(id) >= st.mtimeMs) return; // added by Claude since it was saved; a later download still counts
+    addedFromDownloads.add(id);
+    sendFiles([{ name: path.basename(file), data }], 'from your Downloads folder');
   }, 800);
 }
 
@@ -308,6 +318,7 @@ function checkForUpdatesNow() {
 // Personalised names can use the font the designer used (Bambu Studio records its name), if it's installed here.
 let fontIndex = null;
 const fontFamilies = new Set();
+const fontFaces = new Map(); // family → its regular, bold, italic and bold italic files
 function systemFonts() {
   if (fontIndex) return fontIndex;
   fontIndex = new Map();
@@ -326,6 +337,8 @@ function systemFonts() {
         const names = ['fontFamily', 'preferredFamily', 'fullName'].map((k) => { try { return font.getEnglishName(k); } catch (e) { return ''; } }).filter(Boolean);
         const sub = (() => { try { return (font.getEnglishName('fontSubfamily') || '').toLowerCase(); } catch (e) { return ''; } })();
         const fam = names[1] || names[0]; if (fam && !/^(\.|@)/.test(fam)) fontFamilies.add(fam);
+        const own = (names[0] || '').toLowerCase(), face = /^(regular|book|normal|roman)?$/.test(sub) ? 'regular' : sub.replace('oblique', 'italic');
+        if (own && /^(regular|bold|italic|bold italic)$/.test(face)) { if (!fontFaces.has(own)) fontFaces.set(own, new Map()); if (!fontFaces.get(own).has(face)) fontFaces.get(own).set(face, f); }
         for (const n of names) { const k = n.toLowerCase(); const cur = fontIndex.get(k); const plain = (x) => /^(regular|book|normal|roman)$/.test(x); if (!cur || (plain(sub) && !plain(cur.sub))) fontIndex.set(k, { file: f, sub }); }
       } catch (e) { /* not a font we can read */ }
     }
@@ -373,6 +386,12 @@ ipcMain.handle('pb-font', (e, family) => {
   const hit = systemFonts().get(String(family).toLowerCase());
   return hit ? fs.readFileSync(hit.file) : null;
 });
+// OpenSCAD models pick a style themselves ("Segoe Script:style=Bold"), so they get every face of the family
+ipcMain.handle('pb-font-faces', (e, family) => {
+  const k = String(family).toLowerCase(), hit = systemFonts().get(k), faces = fontFaces.get(k);
+  const files = faces ? [...faces.values()] : hit ? [hit.file] : [];
+  return files.map((f) => fs.readFileSync(f));
+});
 
 
 // ---------- the Chrome button ----------
@@ -417,7 +436,7 @@ function writeClaudeLink() {
   try {
     const old = JSON.parse(fs.readFileSync(LINK_FILE(), 'utf8')); if (old && old.key) linkKey = old.key;
   } catch (e) { /* first time */ }
-  if (!linkKey) linkKey = require('crypto').randomBytes(24).toString('hex');
+  if (!linkKey) linkKey = crypto.randomBytes(24).toString('hex');
   try { fs.writeFileSync(LINK_FILE(), JSON.stringify({ port: INBOX_PORT, key: linkKey, exe: process.execPath, app: process.argv.slice(1).find((a) => !a.startsWith('-')) || '' }), { mode: 0o600 }); } catch (e) { console.error('claude-link', e.message); }
 }
 const API_CALLS = new Set(['status', 'printers', 'setPrinter', 'setPrintProfile', 'setUseMySettings', 'addFile', 'removeModel', 'clearPlate', 'setCopies', 'setSize', 'fillPlate', 'fonts', 'setNames', 'removeName', 'setExtras', 'setColour', 'preview', 'open']);
@@ -430,6 +449,11 @@ function claudeApi(req, res, u, origin) {
   req.on('data', (c) => { size += c.length; if (size > 300 * 1048576) req.destroy(); else chunks.push(c); });
   req.on('end', async () => {
     let args = {}; try { args = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}; } catch (e) { return send(400, { ok: false, error: 'bad JSON' }); }
+    if (fn === 'addFile') {
+      const id = contentId(Buffer.from(String(args.base64 || ''), 'base64'));
+      addedByClaude.set(id, Date.now());
+      args.fromDownloads = addedFromDownloads.delete(id); // only once: asking again adds another
+    }
     if (!main) createMain();
     if (main.webContents.isLoading()) await new Promise((r) => main.webContents.once('did-finish-load', () => setTimeout(r, 800)));
     if (fn === 'open' || fn === 'addFile') { if (main.isMinimized()) main.restore(); main.show(); }
