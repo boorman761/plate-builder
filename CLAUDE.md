@@ -46,6 +46,9 @@ Read README.md for the layout. This file holds what was learned the hard way.
 
 - A single object on a plate is centred (FF.layout), sliding back only as far as the purge tower or a no-go area needs. Test: tests/layout_centre.js.
 
+## Looking at the plate from the side
+- Top / Front / Back / Left / Right buttons (#views, S.view; not remembered) sit above the bed picture, so they stay put when its height changes. drawBed hands over to drawSide, which zooms in on what's on the plate (at least 60 mm across) and draws parts furthest away first. sideImage keeps the nearest surface for each pixel, so detailed models are fine (1M triangles: under 0.2 s) and one picture serves every copy. The purge tower isn't drawn from the side. partMeshes is shared with the top view: names, extras and holes have to go through it. Test: tests/web/ui_views.js.
+
 ## Remembering the plate
 - IndexedDB 'ffpb-plate' (its own database, so 'ffpb' needs no upgrade): 'plate' holds one record of what was done to each model, 'files' the model bytes, stored once each. savePlate runs 0.3 s after any change (refresh, input, change) and on hide; restorePlate replays the record: extras and the name in the order they were added (e.steps), then names, options, moved parts, slots, print settings. A new kind of change to an entry has to go in both plateRecord and restorePlate.
 - plateReady: addFile and every pbApi call wait for it, so files arriving at start-up go on after the old plate. OpenSCAD options come back afterwards (restoreScads).

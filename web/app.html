@@ -42,6 +42,8 @@
   .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
   .tabs button { font: inherit; font-size: 14px; font-weight: 600; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--ink); cursor: pointer; }
   .tabs button.on { background: var(--ink); color: var(--page); border-color: var(--ink); }
+  .views { display: flex; flex-wrap: nowrap; margin: 0 4px 10px; }
+  .views button { flex: 1 1 0; padding: 6px 4px; }
   .est { display: flex; align-items: baseline; gap: 10px; margin-left: auto; font-size: 14px; color: var(--muted); }
   .est b { color: var(--ink); font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
   .est input[type=number] { width: 56px; padding: 3px 6px; font-size: 15px; border-radius: 6px; margin: 0 3px; }
@@ -209,6 +211,9 @@
   </header>
 
   <div class="plate">
+    <div class="tabs views" id="views" role="group" aria-label="View the plate from" hidden>
+      <button data-view="top" class="on" aria-pressed="true">Top</button><button data-view="front" aria-pressed="false">Front</button><button data-view="back" aria-pressed="false">Back</button><button data-view="left" aria-pressed="false">Left</button><button data-view="right" aria-pressed="false">Right</button>
+    </div>
     <div class="bezel"><canvas id="bed" width="600" height="600" aria-label="Build plate preview. Tap a part to adjust it."></canvas></div>
     <div class="platebar"><div class="tabs" id="tabs" hidden></div><div class="est" id="est" hidden></div></div>
     <div id="layoutMsg"></div>
@@ -320,7 +325,7 @@ __CORE__
 (() => {
   const $ = (id) => document.getElementById(id);
   const PROFILES = JSON.parse($('profiles').textContent);
-  const S = { entries: [], manual: {}, slots: [], plateView: 0, layout: null, nextId: 1, slotEdits: {}, ov: {}, hit: [] };
+  const S = { entries: [], manual: {}, slots: [], plateView: 0, view: 'top', layout: null, nextId: 1, slotEdits: {}, ov: {}, hit: [] };
   const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
 
   // ---------- printer ----------
@@ -1385,7 +1390,6 @@ __CORE__
     for (let d = -h; d < w; d += 6) { ctx.beginPath(); ctx.moveTo(x + d, y + h); ctx.lineTo(x + d + h, y); ctx.stroke(); }
     ctx.restore(); ctx.strokeStyle = colour; ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
   }
-  // Top-down picture of a part, in its filament colours, lit from above. Cached per shape and colours.
   const imgCache = new Map(), shadeCache = new Map();
   function shade(hex, f) {
     const k = hex + f; let v = shadeCache.get(k); if (v) return v;
@@ -1393,20 +1397,12 @@ __CORE__
     const lift = 42 * Math.max(0, f - 0.72) / 0.36, n = parseInt(hex.slice(1), 16), m = (c) => Math.max(0, Math.min(255, Math.round(c * Math.min(f, 1) + lift + 18 * (f - 0.5))));
     v = `rgb(${m((n >> 16) & 255)},${m((n >> 8) & 255)},${m(n & 255)})`; shadeCache.set(k, v); return v;
   }
-  function partImage(pl, sc, dpr, colourOf, sig) {
-    const e = S.entries[pl.ei], src = e.src, oid = pl.it.oid, T = pl.T, r = pl.rect;
-    const pe = e.personal, copyName = pe && pe.geomFor && oid === pe.oid && pl.key ? pe.names[+String(pl.key).split('|')[2] || 0] : '';
-    const key = [e.id, oid, T.slice(0, 9).map((v) => v.toFixed(4)).join(','), sc.toFixed(4), dpr, sig, copyName, pe ? pe.fontKey + pe.ver : '', e.extraVer || 0].join('|');
-    if (imgCache.has(key)) return imgCache.get(key);
-    if (imgCache.size > 300) imgCache.clear();
-    const k = sc * dpr, w = Math.ceil(r.w * k) + 2, h = Math.ceil(r.h * k) + 2;
-    if (w * h > 6e6 || w < 2 || h < 2) { imgCache.set(key, null); return null; }
+  // The meshes of a placed part (with this copy's own name in it), moved to where they stand.
+  function partMeshes(pl, copyName, T) {
+    const e = S.entries[pl.ei], src = e.src, oid = pl.it.oid, pe = e.personal, out = [];
     const block = src.msObjects.get(oid);
     const objF = block ? +((/key="extruder"\s+value="(\d+)"/.exec(block.split('<part')[0]) || [])[1] || 1) : 1;
     const info = FF.partInfo(src, oid);
-    const zs = [], cols = [], nzs = [], pts = [];
-    let zmin = Infinity, zmax = -Infinity;
-    const negs = [];
     for (const l of FF.leavesOf(src, oid)) {
       const sub = (info.get(l.id) || {}).subtype || 'normal_part';
       if (sub !== 'normal_part' && sub !== 'negative_part') continue;
@@ -1419,6 +1415,24 @@ __CORE__
         P[i * 3] = x * W[0] + y * W[3] + z * W[6] + W[9]; P[i * 3 + 1] = x * W[1] + y * W[4] + z * W[7] + W[10]; P[i * 3 + 2] = x * W[2] + y * W[5] + z * W[8] + W[11];
       }
       const p = info.get(l.id), baseF = ownF || (p && p.extruder) || objF;
+      out.push({ neg, P, idx, paint, baseF });
+    }
+    return out;
+  }
+  const copyNameOf = (pl) => { const pe = S.entries[pl.ei].personal; return pe && pe.geomFor && pl.it.oid === pe.oid && pl.key ? pe.names[+String(pl.key).split('|')[2] || 0] : ''; };
+  // Top-down picture of a part, in its filament colours, lit from above. Cached per shape and colours.
+  function partImage(pl, sc, dpr, colourOf, sig) {
+    const e = S.entries[pl.ei], src = e.src, oid = pl.it.oid, T = pl.T, r = pl.rect;
+    const pe = e.personal, copyName = copyNameOf(pl);
+    const key = [e.id, oid, T.slice(0, 9).map((v) => v.toFixed(4)).join(','), sc.toFixed(4), dpr, sig, copyName, pe ? pe.fontKey + pe.ver : '', e.extraVer || 0].join('|');
+    if (imgCache.has(key)) return imgCache.get(key);
+    if (imgCache.size > 300) imgCache.clear();
+    const k = sc * dpr, w = Math.ceil(r.w * k) + 2, h = Math.ceil(r.h * k) + 2;
+    if (w * h > 6e6 || w < 2 || h < 2) { imgCache.set(key, null); return null; }
+    const zs = [], cols = [], nzs = [], pts = [];
+    let zmin = Infinity, zmax = -Infinity;
+    const negs = [];
+    for (const { neg, P, idx, paint, baseF } of partMeshes(pl, copyName, T)) {
       for (let t = 0; t < idx.length / 3; t++) {
         const ia = idx[t * 3] * 3, ib = idx[t * 3 + 1] * 3, ic = idx[t * 3 + 2] * 3;
         const ux = P[ib] - P[ia], uy = P[ib + 1] - P[ia + 1], uz = P[ib + 2] - P[ia + 2], vx = P[ic] - P[ia], vy = P[ic + 1] - P[ia + 1], vz = P[ic + 2] - P[ia + 2];
@@ -1453,7 +1467,113 @@ __CORE__
     flush();
     imgCache.set(key, c); return c;
   }
+  // ---------- the plate from the side ----------
+  // a: which bed axis runs across the picture (0 = x, 1 = y) and s: which way; d: the axis pointing away and n: which end is nearest.
+  const VIEWS = { front: { a: 0, s: 1, d: 1, n: -1 }, back: { a: 0, s: -1, d: 1, n: 1 }, left: { a: 1, s: -1, d: 0, n: -1 }, right: { a: 1, s: 1, d: 0, n: 1 } };
+  const shapeKey = (pl) => { const e = S.entries[pl.ei], pe = e.personal; return [e.id, pl.it.oid, pl.T.slice(0, 9).map((v) => v.toFixed(4)).join(','), pl.T[11].toFixed(3), copyNameOf(pl), pe ? pe.fontKey + pe.ver : '', e.extraVer || 0].join('|'); };
+  const standing = (pl) => { const T = pl.T.slice(); T[9] = T[10] = 0; return T; }; // same shape wherever it stands, so copies share a picture
+  const boxCache = new Map();
+  function partBox(pl) {
+    const key = shapeKey(pl); let b = boxCache.get(key); if (b) return b;
+    if (boxCache.size > 500) boxCache.clear();
+    b = { lo: [Infinity, Infinity, Infinity], hi: [-Infinity, -Infinity, -Infinity] };
+    for (const { neg, P } of partMeshes(pl, copyNameOf(pl), standing(pl))) if (!neg) for (let i = 0; i < P.length; i++) { const k = i % 3; if (P[i] < b.lo[k]) b.lo[k] = P[i]; if (P[i] > b.hi[k]) b.hi[k] = P[i]; }
+    boxCache.set(key, b); return b;
+  }
+  // Picture of a part from the side. Each pixel keeps whatever is nearest, so tall and overlapping shapes come out right.
+  function sideImage(pl, view, k, colourOf, sig) {
+    const key = ['side', view, shapeKey(pl), k.toFixed(4), sig].join('|');
+    if (imgCache.has(key)) return imgCache.get(key);
+    if (imgCache.size > 300) imgCache.clear();
+    const V = VIEWS[view], b = partBox(pl), u0 = V.s > 0 ? b.lo[V.a] : -b.hi[V.a], z1 = b.hi[2];
+    const w = Math.ceil((b.hi[V.a] - b.lo[V.a]) * k) + 2, h = Math.ceil((z1 - b.lo[2]) * k) + 2;
+    if (!isFinite(w * h) || w * h > 6e6) { imgCache.set(key, null); return null; }
+    const near = new Float32Array(w * h).fill(-Infinity), rgb = new Uint8ClampedArray(w * h * 4);
+    let cutNear = null, cutFar = null;
+    const nMin = V.n > 0 ? b.lo[V.d] : -b.hi[V.d], nSpan = b.hi[V.d] - b.lo[V.d] || 1, cols = new Map();
+    const rgbOf = (f) => { let c = cols.get(f); if (!c) { const n = parseInt(colourOf(f).slice(1, 7), 16); c = [(n >> 16) & 255, (n >> 8) & 255, n & 255]; cols.set(f, c); } return c; };
+    for (const { neg, P, idx, paint, baseF } of partMeshes(pl, copyNameOf(pl), standing(pl))) {
+      if (neg && !cutNear) { cutNear = new Float32Array(w * h).fill(-Infinity); cutFar = new Float32Array(w * h).fill(Infinity); }
+      for (let t = 0; t < idx.length / 3; t++) {
+        const ia = idx[t * 3] * 3, ib = idx[t * 3 + 1] * 3, ic = idx[t * 3 + 2] * 3;
+        const ax = (V.s * P[ia + V.a] - u0) * k + 1, bx = (V.s * P[ib + V.a] - u0) * k + 1, cx = (V.s * P[ic + V.a] - u0) * k + 1;
+        const ay = (z1 - P[ia + 2]) * k + 1, by = (z1 - P[ib + 2]) * k + 1, cy = (z1 - P[ic + 2]) * k + 1;
+        const an = V.n * P[ia + V.d], bn = V.n * P[ib + V.d], cn = V.n * P[ic + V.d];
+        const area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay); if (Math.abs(area) < 1e-9) continue; // seen edge-on
+        const gx = ((bn - an) * (cy - ay) - (cn - an) * (by - ay)) / area, gy = ((cn - an) * (bx - ax) - (bn - an) * (cx - ax)) / area; // how depth changes per pixel
+        let r = 0, g = 0, bl = 0, lit = 0;
+        if (!neg) {
+          [r, g, bl] = rgbOf(paint[t] || baseF);
+          const len = Math.hypot(gx * k, gy * k, 1); lit = 0.52 + 0.34 / len + 0.12 * (gy * k) / len + 0.07 * (gx * k) / len; // lit from the front, a little from above and the left
+        }
+        const x0 = Math.max(0, Math.ceil(Math.min(ax, bx, cx) - 0.5)), x1 = Math.min(w - 1, Math.floor(Math.max(ax, bx, cx) - 0.5));
+        const y0 = Math.max(0, Math.ceil(Math.min(ay, by, cy) - 0.5)), y1 = Math.min(h - 1, Math.floor(Math.max(ay, by, cy) - 0.5));
+        for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+          const X = x + 0.5, Y = y + 0.5;
+          const wb = ((X - ax) * (cy - ay) - (cx - ax) * (Y - ay)) / area, wc = ((bx - ax) * (Y - ay) - (X - ax) * (by - ay)) / area;
+          if (wb < -1e-6 || wc < -1e-6 || wb + wc > 1 + 1e-6) continue;
+          const o = y * w + x, d = an + wb * (bn - an) + wc * (cn - an);
+          if (neg) { if (d > cutNear[o]) cutNear[o] = d; if (d < cutFar[o]) cutFar[o] = d; continue; }
+          if (d <= near[o]) continue;
+          near[o] = d;
+          const f = lit + 0.1 * (d - nMin) / nSpan, up = 42 * Math.max(0, f - 0.72) / 0.36 + 18 * (f - 0.5), m = Math.min(f, 1), q = o * 4;
+          rgb[q] = r * m + up; rgb[q + 1] = g * m + up; rgb[q + 2] = bl * m + up; rgb[q + 3] = 255;
+        }
+      }
+    }
+    // holes that go in from this side, drawn dark; then a soft line wherever one thing stands in front of another
+    if (cutNear) for (let o = 0; o < w * h; o++) if (near[o] > -Infinity && cutNear[o] >= near[o] - 0.01 && cutFar[o] < near[o] - 0.05) { rgb[o * 4] = rgb[o * 4 + 1] = rgb[o * 4 + 2] = 58; }
+    for (let y = 0; y < h - 1; y++) for (let x = 0; x < w - 1; x++) {
+      const o = y * w + x, d = near[o]; if (d === -Infinity) continue;
+      const r = near[o + 1], u = near[o + w];
+      if ((r > -Infinity && Math.abs(r - d) > 0.5 + 3 / k) || (u > -Infinity && Math.abs(u - d) > 0.5 + 3 / k)) for (let c = 0; c < 3; c++) rgb[o * 4 + c] *= 0.72;
+    }
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    c.getContext('2d').putImageData(new ImageData(rgb, w, h), 0, 0);
+    const img = { c, u0, z1 }; imgCache.set(key, img); return img;
+  }
+  // The plate from the front, back or a side, zoomed in on what's standing on it.
+  function drawSide(view) {
+    const cv = $('bed'), ctx = cv.getContext('2d'), p = printer(), b = bedOf(p), V = VIEWS[view], dpr = Math.min(2, window.devicePixelRatio || 1);
+    S.hit = [];
+    const items = S.layout.placements.filter((pl) => pl.plate === S.plateView).map((pl) => {
+      const q = partBox(pl), off = pl.T[9 + V.a], lo = q.lo[V.a] + off, hi = q.hi[V.a] + off;
+      return { pl, u0: V.s > 0 ? lo : -hi, u1: V.s > 0 ? hi : -lo, z0: q.lo[2], z1: q.hi[2], near: V.n > 0 ? q.hi[V.d] + pl.T[9 + V.d] : -(q.lo[V.d] + pl.T[9 + V.d]) };
+    }).filter((q) => isFinite(q.u0)).sort((q, r) => q.near - r.near); // furthest away first
+    const bed0 = V.a ? b.y0 : b.x0, bed1 = V.a ? b.y1 : b.x1, e0 = V.s > 0 ? bed0 : -bed1, e1 = V.s > 0 ? bed1 : -bed0;
+    const u0 = items.length ? Math.min(...items.map((q) => q.u0)) : e0, u1 = items.length ? Math.max(...items.map((q) => q.u1)) : e1, tall = Math.max(0, ...items.map((q) => q.z1));
+    const cssW = cv.clientWidth || 600, head = 34, slab = 26, span = Math.max(60, (u1 - u0) * 1.12);
+    const sc = Math.min(cssW / span, (cssW - head - slab) / (tall || 1)), cssH = Math.round(Math.max(cssW * 0.45, tall * sc + head + slab));
+    cv.width = cssW * dpr; cv.height = cssH * dpr; cv.style.height = cssH + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const X = (u) => cssW / 2 + (u - (u0 + u1) / 2) * sc, floor = cssH - slab, Z = (z) => floor - z * sc;
+    const bg = ctx.createLinearGradient(0, 0, 0, floor); bg.addColorStop(0, '#7F8790'); bg.addColorStop(1, '#A9B0B7');
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, cssW, cssH);
+    // the plate itself, edge on, with a mark every 10 mm
+    const l = Math.max(0, X(e0)), r = Math.min(cssW, X(e1)), css = getComputedStyle(document.documentElement);
+    ctx.fillStyle = '#5F666E'; ctx.fillRect(0, floor, cssW, slab);
+    ctx.fillStyle = css.getPropertyValue('--pei').trim(); ctx.fillRect(l, floor, r - l, 9);
+    ctx.strokeStyle = 'rgba(40,24,4,.45)'; ctx.lineWidth = 1;
+    for (let g = Math.ceil(bed0 / 10) * 10; g <= bed1; g += 10) { const x = X(V.s * g); if (x >= l && x <= r) { ctx.beginPath(); ctx.moveTo(x, floor + (g % 50 ? 5 : 0)); ctx.lineTo(x, floor + 9); ctx.stroke(); } }
+    ctx.font = '600 12px Archivo, system-ui, sans-serif'; ctx.textBaseline = 'alphabetic';
+    if (tall) {
+      ctx.strokeStyle = 'rgba(20,24,28,.4)'; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(0, Math.round(Z(tall)) - 0.5); ctx.lineTo(cssW, Math.round(Z(tall)) - 0.5); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = '#14181C'; ctx.textAlign = 'right'; ctx.fillText(`${tall < 10 ? +tall.toFixed(1) : Math.round(tall)} mm tall`, cssW - 8, Z(tall) - 7); ctx.textAlign = 'start';
+    }
+    const { renum, slots } = compactSlots(), sig = JSON.stringify([slots.map((s) => s && s.colour), S.assign, renum]);
+    const fine = dpr < 2 ? 2 : 1; // drawn at twice the size on ordinary screens, for smooth edges
+    for (const q of items) {
+      const e = S.entries[q.pl.ei], colourOf = (f) => (slots[(renum[S.assign[e.id + '|' + f]] || renum[S.assign[e.id + '|1']] || 1) - 1] || {}).colour || '#cccccc';
+      const x = X(q.u0), y = Z(q.z1), w = Math.max(2, (q.u1 - q.u0) * sc), h = Math.max(2, (q.z1 - q.z0) * sc), k = sc * dpr * fine;
+      S.hit.push({ pl: q.pl, x, y, w, h });
+      let img = null;
+      try { img = sideImage(q.pl, view, k, colourOf, sig); } catch (err) { img = null; }
+      if (img) ctx.drawImage(img.c, x - sc / k, y - sc / k, img.c.width * sc / k, img.c.height * sc / k);
+      else { ctx.fillStyle = colourOf(1); ctx.fillRect(x, y, w, h); }
+    }
+  }
   function drawBed() {
+    if (S.view !== 'top' && S.layout && S.layout.placements.length) return drawSide(S.view);
     const cv = $('bed'), ctx = cv.getContext('2d'), p = printer(), b = bedOf(p);
     const W = b.x1 - b.x0, H = b.y1 - b.y0, dpr = Math.min(2, window.devicePixelRatio || 1);
     const cssW = cv.clientWidth || 600, cssH = cssW * H / W;
@@ -1512,6 +1632,9 @@ __CORE__
   }
   function renderLayoutInfo() {
     const L = S.layout, tabs = $('tabs');
+    if (!L || !L.placements.length) S.view = 'top'; // nothing to see from the side
+    $('views').hidden = !L || !L.placements.length;
+    for (const t of $('views').children) { const on = t.dataset.view === S.view; t.classList.toggle('on', on); t.setAttribute('aria-pressed', on); }
     if (!L) { tabs.hidden = true; $('layoutMsg').innerHTML = ''; return; }
     tabs.hidden = L.plateCount < 2;
     tabs.innerHTML = Array.from({ length: L.plateCount }, (_, i) => `<button class="${i === S.plateView ? 'on' : ''}" data-pv="${i}">Plate ${i + 1}</button>`).join('');
@@ -1575,6 +1698,7 @@ __CORE__
   }
   $('sheetBg').addEventListener('click', (ev) => { if (ev.target === $('sheetBg')) $('sheetBg').hidden = true; });
 
+  $('views').onclick = (ev) => { const t = ev.target.closest('button'); if (t) { S.view = t.dataset.view; renderLayoutInfo(); drawBed(); } };
   $('tabs').onclick = (ev) => { const t = ev.target.closest('button'); if (t) { S.plateView = +t.dataset.pv; renderLayoutInfo(); drawBed(); } };
 
   function refresh(keepLayout) {
