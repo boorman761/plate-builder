@@ -261,6 +261,7 @@
       <div><label class="f" for="process">Print profile</label><select id="process"></select></div>
       <div><label class="f" for="spacing">Gap between parts (mm)</label><input id="spacing" type="number" min="1" max="30" step="1" value="5" inputmode="numeric"></div>
     </div>
+    <div class="note" id="chosen" hidden></div>
     <label class="chk" style="margin-top:8px"><input type="checkbox" id="rotate" checked> Turn parts 90° to fit more</label>
     <label class="chk"><input type="checkbox" id="keepTemps"> Use the model’s nozzle and bed temperatures</label>
     <div id="mineBox" hidden>
@@ -325,7 +326,7 @@ __CORE__
 (() => {
   const $ = (id) => document.getElementById(id);
   const PROFILES = JSON.parse($('profiles').textContent);
-  const S = { entries: [], manual: {}, slots: [], plateView: 0, view: 'top', layout: null, nextId: 1, slotEdits: {}, ov: {}, hit: [] };
+  const S = { entries: [], manual: {}, slots: [], plateView: 0, view: 'top', layout: null, nextId: 1, slotEdits: {}, settings: {}, ov: {}, hit: [] };
   const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
 
   // ---------- printer ----------
@@ -1198,10 +1199,13 @@ __CORE__
     for (let i = 0; i < n; i++) {
       const s = saved[i] || {};
       const preset = s.preset && p.filaments.includes(s.preset) ? s.preset : matchFil(p, { type: 'PLA', name: 'basic' });
-      out.push({ colour: s.colour || (S.slots[i] && S.slots[i].colour) || defaults[i % 4], preset });
+      out.push({ colour: s.colour || (S.slots[i] && S.slots[i].colour) || defaults[i % 4], preset, settings: slotSettings(i, preset) });
     }
     return out;
   }
+  // Settings chosen for a slot's filament only count while that filament is still in it.
+  const filName = (preset) => String(preset || '').split(' @')[0];
+  function slotSettings(i, preset) { const f = (S.slotEdits[i + 1] || {}).fil; return f && f.name === filName(preset) ? f.settings : null; }
   function autoSlots(reset) {
     const p = printer(), n = maxSlots(p), rows = colourRows();
     if (reset) S.manual = Object.fromEntries(Object.entries(S.manual).filter(([k, v]) => v <= n && rows.some((r) => r.key === k)));
@@ -1226,7 +1230,7 @@ __CORE__
       const prev = S.slotEdits[i + 1] || {};
       const preset = p.keep ? (prev.preset && +prev.preset <= p.baseFils.length ? prev.preset : String(keepMatch(p, x.row)))
         : prev.preset && p.filaments.includes(prev.preset) ? prev.preset : matchFil(p, x.row);
-      return { colour: prev.colour || x.colour, preset, auto: !prev.preset };
+      return { colour: prev.colour || x.colour, preset, auto: !prev.preset, settings: p.keep ? null : slotSettings(i, preset) };
     });
     S.rows = rows;
   }
@@ -1306,7 +1310,7 @@ __CORE__
       if (t.checked && !getLoaded(p)) setLoaded(p, S.slots.slice(0, maxSlots(p)).map((s) => ({ colour: s.colour, preset: s.preset })));
       store.set('ff.useLoaded.' + p.model, t.checked ? '1' : '0'); S.manual = {}; autoSlots(true); refresh(); return;
     }
-    if (t.dataset.preset) { const k = +t.dataset.preset; S.slotEdits[k] = Object.assign({}, S.slotEdits[k], { preset: t.value }); S.slots[k - 1].preset = t.value; }
+    if (t.dataset.preset) { const k = +t.dataset.preset; S.slotEdits[k] = Object.assign({}, S.slotEdits[k], { preset: t.value }); S.slots[k - 1].preset = t.value; S.slots[k - 1].settings = slotSettings(k - 1, t.value); renderChosen(); }
     if (t.dataset.col) { const k = +t.dataset.col; S.slotEdits[k] = Object.assign({}, S.slotEdits[k], { colour: t.value.toUpperCase() }); S.slots[k - 1].colour = t.value.toUpperCase(); }
     if (useLoaded(p)) { setLoaded(p, S.slots.map((s) => ({ colour: s.colour, preset: s.preset }))); if (t.dataset.col) { autoSlots(false); refresh(); return; } }
     refresh(true);
@@ -1657,7 +1661,7 @@ __CORE__
     if (!L || !L.placements.length) { box.hidden = true; return; }
     const p = printer(); const base = S.entries.find((e) => e.src.project);
     const proc = p.keep ? (p.base ? p.base.src.project : {}) : FF.preset(PROFILES, 'process', $('process').value) || {};
-    const pick = (k) => (base && base.src.project[k] !== undefined ? base.src.project[k] : proc[k]);
+    const pick = (k) => (!p.keep && S.settings[k] !== undefined ? S.settings[k] : base && base.src.project[k] !== undefined ? base.src.project[k] : proc[k]);
     const { slots } = compactSlots();
     const used = slots.filter(Boolean).map((s) => (p.keep ? null : FF.preset(PROFILES, 'filament', s.preset))).filter(Boolean);
     const density = used.length ? used.reduce((t, f) => t + (+(f.filament_density || [1.24])[0] || 1.24), 0) / used.length : 1.24;
@@ -1707,7 +1711,7 @@ __CORE__
     renderColours();
     if (!keepLayout || !S.layout) computeLayout();
     if (S.sizesChanged) { S.sizesChanged = false; renderFiles(); } // a model was shrunk to fit the bed
-    renderLayoutInfo(); drawBed();
+    renderLayoutInfo(); drawBed(); renderChosen();
     $('go').disabled = !S.entries.length || !(S.layout && S.layout.placements.length);
     $('slice').disabled = $('go').disabled || printer().keep;
     // the slicing engine ships as extra files beside this page, which the claude.ai preview doesn't carry
@@ -1734,7 +1738,7 @@ __CORE__
       return Object.assign({}, s, { from: r ? { project: r.entry.src.project, f: r.f, name: r.name, type: r.type, colour: r.colour } : null });
     });
     const usedCount = new Set(Object.values(S.assign || {})).size;
-    return { p, useSlots, slotOf, usedCount, processName: $('process').value, keepTemps: $('keepTemps').checked };
+    return { p, useSlots, slotOf, usedCount, processName: $('process').value, keepTemps: $('keepTemps').checked, settings: S.settings };
   }
   // Hand a finished file to the person: the share sheet where there is one, a download otherwise.
   async function deliver(data, filename, mime, label) {
@@ -1759,7 +1763,7 @@ __CORE__
     try {
       const A = buildArgs();
       await personalReady();
-      const { blob, report } = await FF.build({ entries: S.entries, profiles: PROFILES, printer: A.p, processName: A.processName, slots: A.useSlots, slotOf: A.slotOf, layoutRes: S.layout, keepTemps: A.keepTemps, usedCount: A.usedCount,
+      const { blob, report } = await FF.build({ entries: S.entries, profiles: PROFILES, printer: A.p, processName: A.processName, slots: A.useSlots, slotOf: A.slotOf, layoutRes: S.layout, keepTemps: A.keepTemps, usedCount: A.usedCount, settings: A.settings,
         onProgress: (n, of) => { if (of > 1) setStatus(`Building… ${n} of ${of} parts`); } });
       renderReport(report, A.p, A.useSlots);
       await deliver(blob, outName() + '.3mf', 'model/3mf', '3mf');
@@ -1927,7 +1931,7 @@ __CORE__
       const A = buildArgs();
       if (A.p.keep) throw new Error('slicing works with the Flashforge printers');
       if (S.layout.plateCount > 1) throw new Error('everything needs to fit on one plate first');
-      const proj = FF.buildProject(PROFILES, A.p, A.processName, A.useSlots, (S.entries.find((e) => e.src.project) || { src: {} }).src.project, S.layout, { keepTemps: A.keepTemps, usedCount: A.usedCount });
+      const proj = FF.buildProject(PROFILES, A.p, A.processName, A.useSlots, (S.entries.find((e) => e.src.project) || { src: {} }).src.project, S.layout, { keepTemps: A.keepTemps, usedCount: A.usedCount, settings: A.settings });
       await personalReady();
       const input = sliceInput(A);
       const extra = { extruder_count: A.useSlots.length, mm_group_splits: input.splits, mm_group_tools: input.tools, gcode_role_tags: true, gcode_stats_block: true, wipe_tower_real: true };
@@ -2070,6 +2074,23 @@ __CORE__
     nozzle_temperature: 'Nozzle', nozzle_temperature_initial_layer: 'First layer nozzle', hot_plate_temp: 'Bed', hot_plate_temp_initial_layer: 'First layer bed', textured_plate_temp: 'Textured bed',
     textured_plate_temp_initial_layer: 'First layer textured bed', cool_plate_temp: 'Cool plate', cool_plate_temp_initial_layer: 'First layer cool plate', eng_plate_temp: 'Engineering plate', eng_plate_temp_initial_layer: 'First layer engineering plate' };
   const show = (v) => esc(Array.isArray(v) ? v[0] : v).replace(/^1$/, 'on').replace(/^0$/, 'off').replace(/_/g, ' ');
+  Object.assign(FRIENDLY, { exclude_object: 'Exclude objects', initial_layer_speed: 'First layer speed', initial_layer_infill_speed: 'First layer infill speed', outer_wall_speed: 'Outer wall speed', inner_wall_speed: 'Inner wall speed',
+    sparse_infill_speed: 'Infill speed', internal_solid_infill_speed: 'Solid infill speed', top_surface_speed: 'Top surface speed' });
+  const FIL_FRIENDLY = { nozzle: 'nozzle', nozzle_first_layer: 'first layer nozzle', bed: 'bed', bed_first_layer: 'first layer bed', fan_min: 'lowest fan', fan_max: 'highest fan', flow_ratio: 'flow', max_volumetric_speed: 'most plastic per second', pressure_advance: 'pressure advance' };
+  const FIL_UNIT = { nozzle: '°C', nozzle_first_layer: '°C', bed: '°C', bed_first_layer: '°C', fan_min: '%', fan_max: '%', max_volumetric_speed: ' mm³' };
+  // The settings chosen for this print, in words, so nothing is changed without showing.
+  function chosenLines() {
+    const on = (k, v) => (FF.SETTINGS[k] === 'bool' ? (v === '1' ? 'on' : 'off') : esc(v).replace(/_/g, ' '));
+    const out = Object.entries(S.settings).map(([k, v]) => `${FRIENDLY[k] || k}: <b>${on(k, v)}</b>`);
+    (S.slots || []).forEach((s, i) => { if (s.settings) for (const [k, v] of Object.entries(s.settings)) out.push(`Colour ${i + 1} ${FIL_FRIENDLY[k]}: <b>${esc(v)}${FIL_UNIT[k] || ''}</b>`); });
+    return out;
+  }
+  function renderChosen() {
+    const lines = printer().keep ? [] : chosenLines(), box = $('chosen'); box.hidden = !lines.length;
+    box.innerHTML = lines.length ? `Set for this print: ${lines.join(', ')}. <a href="#" id="chosenClear">Use the profile’s settings</a>` : '';
+    if (lines.length) $('chosenClear').onclick = (ev) => { ev.preventDefault(); clearChosen(); refresh(); };
+  }
+  function clearChosen() { S.settings = {}; for (const e of Object.values(S.slotEdits)) delete e.fil; for (const s of S.slots || []) s.settings = null; }
   function renderReport(rep, p, slots) {
     const box = $('report'), body = $('reportBody');
     if (!rep) { box.hidden = true; return; }
@@ -2085,7 +2106,9 @@ __CORE__
     const clampedLines = (rep.clamped || []).map((c) => `${FRIENDLY[c.key]}: <b>${esc(c.to)}</b> <span>(model asked for ${esc(c.from)}, ${esc(c.why)})</span>`);
     const src = rep.baseMade ? `${esc(rep.baseMade.printer)}${rep.baseMade.nozzle ? ' ' + esc(rep.baseMade.nozzle) + ' mm' : ''}` : 'the original printer';
     const fil = slots.map((s, i) => `${p.semm ? 'IFS' : p.extruders > 1 ? 'Toolhead' : 'Filament'} ${i + 1}: ${s.from && s.from.name ? esc(s.from.name.replace(/\s*@.*$/, '')) : esc((s.from && s.from.type) || 'filament')} → <b>${esc(String(s.preset).replace(/\s*@.*$/, ''))}</b>`);
-    body.innerHTML = `<div class="rep">
+    const setLines = chosenLines();
+    body.innerHTML = `<div class="rep">${setLines.length ? `
+      <h4 class="k">Set for this print</h4><ul>${li(setLines)}</ul>` : ''}
       <h4 class="k">Kept from “${esc(rep.base || 'the model')}”</h4><ul>${kept.length || temps.length || clampedLines.length ? li(kept.concat(clampedLines, temps)) : '<li>Nothing differed from the Flashforge defaults</li>'}</ul>
       ${rep.authoredOnly ? '<p class="note">Only settings the author changed are carried over; everything else uses Flashforge’s defaults.</p>' : ''}
       <h4 class="r">Replaced</h4><ul>${li([`Printer: ${src} → <b>Flashforge ${esc(p.model)} ${esc(p.nozzle)} mm</b>`, 'Start and end G-code, build area and machine limits', `Print profile: <b>${esc(presetLabel('process', $('process').value))}</b> as the base`].concat(fil))}</ul>
@@ -2111,14 +2134,16 @@ __CORE__
         printProfile: ($('process').selectedOptions[0] || {}).textContent || '', useMySettings: mineOn(),
         mySettings: { print: [...new Set(Object.values(USER.process).map((u) => u.name))], filament: [...new Set(Object.values(USER.filament).map((u) => u.name))] },
         models: S.entries.map(apiModel),
-        colours: (S.slots || []).map((s, i) => ({ slot: i + 1, colour: s.colour, filament: presetLabel('filament', String(s.preset || '')) })),
+        colours: (S.slots || []).map((s, i) => ({ slot: i + 1, colour: s.colour, filament: presetLabel('filament', String(s.preset || '')), ...(s.settings ? { settings: s.settings } : {}) })),
+        printSettings: p.keep ? {} : S.settings,
         plates: L ? L.plateCount : 0, partsPlaced: L ? L.placements.length : 0, leftOut: L ? L.tooBig.length : 0,
         layoutMessage: $('layoutMsg').textContent.trim(), lastMessage: $('status').textContent.trim() };
     },
     printers() {
       const p = printer();
       return { printers: [...new Set(PROFILES.printers.map((x) => x.model))], nozzles: PROFILES.printers.filter((x) => x.model === p.model).map((x) => x.nozzle),
-        printProfiles: [...$('process').options].map((o) => o.textContent), filaments: (p.filaments || []).map((f) => presetLabel('filament', f)) };
+        printProfiles: [...$('process').options].map((o) => o.textContent), filaments: (p.filaments || []).map((f) => presetLabel('filament', f)),
+        printSettings: FF.SETTINGS, filamentSettings: Object.assign({}, FF.FIL_SETTINGS, { nozzle: 'within the filament’s range', nozzle_first_layer: 'within the filament’s range' }) };
     },
     setPrinter({ printer: name, nozzle }) {
       const opts = [...$('model').options], want = String(name || '').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -2133,6 +2158,24 @@ __CORE__
       const o = opts.find((x) => x.textContent.toLowerCase() === want) || opts.find((x) => x.textContent.toLowerCase().includes(want));
       if (!o) throw new Error(`no print profile like "${name}". Choices: ${opts.map((x) => x.textContent).join(', ')}`);
       $('process').value = o.value; S.autoProcess = false; refresh(); return this.status();
+    },
+    // null puts a setting back to the profile's; clear starts again from nothing
+    setPrintSettings({ settings, clear }) {
+      const p = printer(); if (p.keep) throw new Error('the printer is set to keep the original Bambu settings: choose a Flashforge printer first');
+      const all = Object.entries(settings || {}), next = clear ? {} : Object.assign({}, S.settings);
+      Object.assign(next, FF.checkSettings(Object.fromEntries(all.filter(([, v]) => v !== null)), FF.preset(PROFILES, 'machine', p.machine)));
+      for (const [k, v] of all) if (v === null) delete next[k];
+      S.settings = next; refresh(); return this.status();
+    },
+    setFilamentSettings({ slot, settings, clear }) {
+      const k = +slot, s = S.slots[k - 1], p = printer(); if (p.keep) throw new Error('the printer is set to keep the original Bambu settings: choose a Flashforge printer first');
+      if (!s) throw new Error(`there's no colour slot ${k} (there are ${S.slots.length})`);
+      const all = Object.entries(settings || {}), next = clear ? {} : Object.assign({}, s.settings);
+      Object.assign(next, FF.checkFilamentSettings(Object.fromEntries(all.filter(([, v]) => v !== null)), FF.preset(PROFILES, 'filament', s.preset)));
+      for (const [key, v] of all) if (v === null) delete next[key];
+      const some = Object.keys(next).length > 0;
+      S.slotEdits[k] = Object.assign({}, S.slotEdits[k], { fil: some ? { name: filName(s.preset), settings: next } : undefined }); s.settings = some ? next : null;
+      refresh(true); return this.status();
     },
     setUseMySettings({ on }) { $('useMine').checked = !!on; $('useMine').onchange(); return this.status(); },
     // fromDownloads: the PC app has already sent this same file here itself, from the Downloads folder
@@ -2187,8 +2230,9 @@ __CORE__
       if (filament) {
         const want = String(filament).toLowerCase(), f = p.filaments.find((n) => presetLabel('filament', n).toLowerCase() === want) || p.filaments.find((n) => n.toLowerCase().includes(want));
         if (!f) throw new Error(`no filament like "${filament}"`);
-        S.slotEdits[k] = Object.assign({}, S.slotEdits[k], { preset: f }); S.slots[k - 1].preset = f;
+        S.slotEdits[k] = Object.assign({}, S.slotEdits[k], { preset: f }); S.slots[k - 1].preset = f; S.slots[k - 1].settings = slotSettings(k - 1, f);
       }
+      if (useLoaded(p)) setLoaded(p, S.slots.map((s) => ({ colour: s.colour, preset: s.preset })));
       refresh(true); return this.status();
     },
     preview() { drawBed(); return { png: $('bed').toDataURL('image/png').split(',')[1] }; },
@@ -2244,7 +2288,7 @@ __CORE__
       scads: S.scads.map((sc) => ({ file: keep(sc, sc.origin), name: sc.fileName, main: sc.project.main, values: sc.project.values, batchParam: sc.batchParam, batchList: sc.batchList, results: sc.results }))
         .concat(waitingScads.map((w) => { files.set(w.rec.file, w.data); return w.rec; })),
       fonts: userFonts.map((f) => { files.set('font-' + f.key, f.data); return { key: f.key, name: f.name }; }),
-      ov: S.ov, manual: S.manual, slotEdits: S.slotEdits, plateView: S.plateView, nextId: S.nextId,
+      ov: S.ov, manual: S.manual, slotEdits: S.slotEdits, settings: S.settings, plateView: S.plateView, nextId: S.nextId,
       process: S.autoProcess ? null : $('process').value, spacing: $('spacing').value, rotate: $('rotate').checked, fname: $('fname').value,
     };
     return { rec, files };
@@ -2266,7 +2310,7 @@ __CORE__
   window.pbSavePlate = savePlate; // the PC app waits for this before its window closes
 
   function clearPlate() {
-    S.entries = []; S.scads = []; waitingScads = []; S.ov = {}; S.manual = {}; S.slotEdits = {}; S.plateView = 0; $('fname').value = '';
+    S.entries = []; S.scads = []; waitingScads = []; S.ov = {}; S.manual = {}; S.slotEdits = {}; S.settings = {}; S.plateView = 0; $('fname').value = '';
     renderScads(); filesChanged();
   }
   $('clearPlate').onclick = () => { if (confirm('Take everything off the plate?')) { clearPlate(); setStatus('The plate is empty.'); } };
@@ -2292,7 +2336,7 @@ __CORE__
         } catch (err) { console.warn('not put back', r.name, err); if (!S.entries[n]) missing.push(r.name); }
       }
       S.nextId = Math.max(S.nextId, rec.nextId || 1);
-      S.ov = rec.ov || {}; S.manual = rec.manual || {}; S.slotEdits = rec.slotEdits || {}; S.plateView = rec.plateView || 0;
+      S.ov = rec.ov || {}; S.manual = rec.manual || {}; S.slotEdits = rec.slotEdits || {}; S.settings = rec.settings || {}; S.plateView = rec.plateView || 0;
       if (rec.spacing) $('spacing').value = rec.spacing;
       $('rotate').checked = rec.rotate !== false; $('fname').value = rec.fname || '';
       const manual = rec.process && [...$('process').options].some((o) => o.value === rec.process);

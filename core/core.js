@@ -484,6 +484,67 @@ const FF = (() => {
   function lum(hex) { const n = parseInt(hex.slice(1), 16); const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255; return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255; }
 
   const TEMP_KEYS = ['nozzle_temperature', 'nozzle_temperature_initial_layer', 'hot_plate_temp', 'hot_plate_temp_initial_layer', 'textured_plate_temp', 'textured_plate_temp_initial_layer', 'cool_plate_temp', 'cool_plate_temp_initial_layer', 'eng_plate_temp', 'eng_plate_temp_initial_layer'];
+  // ---------- settings chosen for this print ----------
+  // The print settings that can be set by name (Claude's connector uses these): a list of choices, 'bool', '%', or
+  // [lowest, highest] ('int' at the end for whole numbers). Flash Studio quietly ignores a name or choice it
+  // doesn't know, so anything not listed here is refused.
+  const PATTERNS = ['concentric', 'grid', 'line', 'cubic', 'triangles', 'tri-hexagon', 'gyroid', 'honeycomb', 'adaptivecubic', 'alignedrectilinear', '3dhoneycomb', 'hilbertcurve', 'archimedeanchords', 'octagramspiral', 'supportcubic', 'lightning', 'crosshatch', 'quartercubic'];
+  const SURFACES = ['monotonic', 'monotonicline', 'concentric', 'alignedrectilinear', 'hilbertcurve', 'archimedeanchords', 'octagramspiral'];
+  const SETTINGS = {
+    layer_height: [0.04, 0.6], initial_layer_print_height: [0.05, 0.6], wall_loops: [0, 50, 'int'], top_shell_layers: [0, 100, 'int'], bottom_shell_layers: [0, 100, 'int'],
+    top_shell_thickness: [0, 20], bottom_shell_thickness: [0, 20], sparse_infill_density: '%', sparse_infill_pattern: PATTERNS, infill_direction: [0, 360], infill_wall_overlap: '%',
+    top_surface_pattern: SURFACES, bottom_surface_pattern: SURFACES, enable_support: 'bool', support_type: ['normal(auto)', 'tree(auto)', 'normal(manual)', 'tree(manual)'],
+    support_style: ['default', 'grid', 'snug', 'tree_slim', 'tree_strong', 'tree_hybrid', 'organic'], support_threshold_angle: [0, 90, 'int'], support_on_build_plate_only: 'bool',
+    support_top_z_distance: [0, 5], support_bottom_z_distance: [0, 5], support_interface_top_layers: [0, 20, 'int'], support_interface_bottom_layers: [0, 20, 'int'], support_object_xy_distance: [0, 10],
+    brim_type: ['no_brim', 'outer_only', 'inner_only', 'outer_and_inner', 'auto_brim', 'brim_ears'], brim_width: [0, 100], brim_object_gap: [0, 2], skirt_loops: [0, 10, 'int'], raft_layers: [0, 100, 'int'],
+    seam_position: ['nearest', 'aligned', 'back', 'random'], ironing_type: ['no ironing', 'top', 'topmost', 'solid'], only_one_wall_top: 'bool', only_one_wall_first_layer: 'bool',
+    wall_generator: ['classic', 'arachne'], wall_sequence: ['inner wall/outer wall', 'outer wall/inner wall', 'inner-outer-inner wall'], detect_thin_wall: 'bool', elefant_foot_compensation: [0, 1],
+    print_sequence: ['by layer', 'by object'], fuzzy_skin: ['none', 'external', 'all', 'allwalls'], fuzzy_skin_thickness: [0, 1], fuzzy_skin_point_distance: [0.1, 5], exclude_object: 'bool',
+    initial_layer_speed: [1, 600], initial_layer_infill_speed: [1, 600], outer_wall_speed: [1, 600], inner_wall_speed: [1, 600], sparse_infill_speed: [1, 600], internal_solid_infill_speed: [1, 600], top_surface_speed: [1, 600],
+  };
+  // The same for a filament. nozzle and bed set the first layer too, unless that's given separately.
+  const FIL_SETTINGS = { nozzle: 'temp', nozzle_first_layer: 'temp', bed: [0, 120, 'int'], bed_first_layer: [0, 120, 'int'], fan_min: [0, 100, 'int'], fan_max: [0, 100, 'int'], flow_ratio: [0.5, 1.5], max_volumetric_speed: [0.5, 60], pressure_advance: [0, 2] };
+  const BEDS = ['hot_plate_temp', 'textured_plate_temp'];
+  const FIL_TARGETS = { nozzle: ['nozzle_temperature'], nozzle_first_layer: ['nozzle_temperature_initial_layer'], bed: BEDS, bed_first_layer: BEDS.map((k) => k + '_initial_layer'),
+    fan_min: ['fan_min_speed'], fan_max: ['fan_max_speed'], flow_ratio: ['filament_flow_ratio'], max_volumetric_speed: ['filament_max_volumetric_speed'], pressure_advance: ['pressure_advance'] };
+  function settingValue(name, rule, value) {
+    const v = String(value).trim().toLowerCase();
+    if (Array.isArray(rule) && typeof rule[0] === 'string') {
+      const flat = (x) => x.replace(/[\s_-]/g, ''), hit = rule.find((x) => x === v) || rule.find((x) => flat(x) === flat(v));
+      if (!hit) throw new Error(`${name} can be: ${rule.join(', ')}`);
+      return hit;
+    }
+    if (rule === 'bool') {
+      if (/^(1|true|on|yes)$/.test(v)) return '1'; if (/^(0|false|off|no)$/.test(v)) return '0';
+      throw new Error(`${name} is on or off`);
+    }
+    const pct = rule === '%', [lo, hi, whole] = pct ? [0, 100] : rule;
+    const m = (pct ? /^(\d+(?:\.\d+)?)\s*%?$/ : /^(\d+(?:\.\d+)?)$/).exec(v), n = m ? +m[1] : NaN;
+    if (!(n >= lo && n <= hi) || (whole && n % 1)) throw new Error(`${name} is a ${whole ? 'whole ' : ''}number from ${lo} to ${hi}${pct ? ' (percent)' : ''}`);
+    return pct ? n + '%' : String(n);
+  }
+  /** Checks print settings asked for by name; returns them as the slicer writes them, or throws saying what's allowed. */
+  function checkSettings(settings, machine) {
+    const res = {};
+    for (const [k, v] of Object.entries(settings || {})) {
+      if (!Object.prototype.hasOwnProperty.call(SETTINGS, k)) throw new Error(`there's no print setting called "${k}". Settings: ${Object.keys(SETTINGS).join(', ')}`);
+      let rule = SETTINGS[k];
+      if (machine && (k === 'layer_height' || k === 'initial_layer_print_height')) rule = heightLimits(machine);
+      res[k] = settingValue(k, rule, v);
+    }
+    return res;
+  }
+  /** The same for one filament's settings, with the nozzle kept inside that filament's own range. */
+  function checkFilamentSettings(settings, filament) {
+    const res = {};
+    for (const [k, v] of Object.entries(settings || {})) {
+      if (!Object.prototype.hasOwnProperty.call(FIL_SETTINGS, k)) throw new Error(`there's no filament setting called "${k}". Settings: ${Object.keys(FIL_SETTINGS).join(', ')}`);
+      const rule = FIL_SETTINGS[k] === 'temp' ? [+(filament.nozzle_temperature_range_low || [])[0] || 170, +(filament.nozzle_temperature_range_high || [])[0] || 300, 'int'] : FIL_SETTINGS[k];
+      res[k] = settingValue(k, rule, v);
+    }
+    return res;
+  }
+  const heightLimits = (M) => [+(M.min_layer_height || ['0.04'])[0], +(M.max_layer_height || ['1'])[0]];
   function buildProject(profiles, printer, processName, slots, baseProject, layoutRes, opts = {}) {
     const M = preset(profiles, 'machine', printer.machine);
     const P = preset(profiles, 'process', processName);
@@ -526,6 +587,15 @@ const FF = (() => {
     // your own saved print setting wins over the model's where you changed something
     const upEarly = profiles.user && profiles.user.process && profiles.user.process[processName];
     if (upEarly) for (const k of upEarly.keys) if (changed.includes(k)) { cfg[k] = P[k]; changed.splice(changed.indexOf(k), 1); }
+    // settings chosen for this print win over everything. They're always listed as changed, even when they match our
+    // copy of the profile: Flash Studio puts every setting that isn't listed back to its own default.
+    const chosen = Object.assign({}, opts.settings);
+    for (const k of Object.keys(chosen)) {
+      if (k === 'layer_height' || k === 'initial_layer_print_height') { const [lo, hi] = heightLimits(M); chosen[k] = String(Math.min(hi, Math.max(lo, +chosen[k]))); }
+      cfg[k] = Array.isArray(P[k]) ? P[k].map(() => chosen[k]) : chosen[k];
+      if (changed.includes(k)) changed.splice(changed.indexOf(k), 1);
+    }
+    const kept = changed.map((k) => ({ key: k, value: cfg[k] }));
     const n = slots.length;
     // flush volumes (single-nozzle colour changers): estimate from colour lightness
     const mat = [];
@@ -559,6 +629,19 @@ const FF = (() => {
         cfg[k][i] = String(c);
       }
     });
+    // settings chosen for one filament
+    const filChosen = slots.map((s, i) => {
+      const w = Object.assign({}, s.settings), keys = [];
+      if (w.nozzle && !w.nozzle_first_layer) w.nozzle_first_layer = w.nozzle;
+      if (w.bed && !w.bed_first_layer) w.bed_first_layer = w.bed;
+      for (const [name, v] of Object.entries(w)) for (const k of FIL_TARGETS[name] || []) {
+        const per = Array.isArray(cfg[k]) ? cfg[k].length / n : 0; // some printers keep several values for each filament
+        if (!per || per % 1) continue;
+        for (let j = 0; j < per; j++) cfg[k][i * per + j] = v;
+        keys.push(k);
+      }
+      return keys;
+    });
     for (const k of ['support_filament', 'support_interface_filament', 'wall_filament', 'sparse_infill_filament', 'solid_infill_filament']) if (cfg[k] !== undefined) cfg[k] = '0';
     // your own saved settings (from OrcaSlicer / Flash Studio): named as you saved them, based on the Flashforge ones,
     // with what you changed listed so the slicer shows them as yours
@@ -567,10 +650,10 @@ const FF = (() => {
     cfg.printer_settings_id = printer.machine;
     cfg.filament_settings_id = slots.map((s) => (U.filament && U.filament[s.preset] ? U.filament[s.preset].name : s.preset));
     cfg.inherits_group = [up ? up.parent : ''].concat(slots.map((s) => (U.filament && U.filament[s.preset] ? U.filament[s.preset].parent : '')), ['']);
-    const procDiff = [...new Set(changed.concat(up ? up.keys : []))];
-    cfg.different_settings_to_system = [procDiff.join(';')].concat(slots.map((s) => (U.filament && U.filament[s.preset] ? U.filament[s.preset].keys.join(';') : '')), ['']);
+    const procDiff = [...new Set(changed.concat(up ? up.keys : [], Object.keys(chosen)))];
+    cfg.different_settings_to_system = [procDiff.join(';')].concat(slots.map((s, i) => [...new Set((U.filament && U.filament[s.preset] ? U.filament[s.preset].keys : []).concat(filChosen[i]))].join(';')), ['']);
     cfg.name = 'project_settings'; cfg.from = 'project'; cfg.version = printer.cfgVersion || '2.3.1.0';
-    return { cfg, changed, temps, clamped, authoredOnly: !!authored, kept: changed.map((k) => ({ key: k, value: cfg[k] })), mine: { process: up ? up.name : null, filaments: slots.map((s) => (U.filament && U.filament[s.preset] ? U.filament[s.preset].name : null)) } };
+    return { cfg, changed, temps, clamped, authoredOnly: !!authored, kept, chosen, mine: { process: up ? up.name : null, filaments: slots.map((s) => (U.filament && U.filament[s.preset] ? U.filament[s.preset].name : null)) } };
   }
 
 
@@ -643,7 +726,7 @@ const FF = (() => {
    * slotOf: function(entryIndex, filamentNo) -> slot number (1-based)
    * slots: [{colour, preset}]
    */
-  async function build({ entries, profiles, printer, processName, slots, slotOf, layoutRes, keepTemps, usedCount, onProgress }) {
+  async function build({ entries, profiles, printer, processName, slots, slotOf, layoutRes, keepTemps, usedCount, settings, onProgress }) {
     const zipOut = typeof ZIPOUT !== 'undefined' ? ZIPOUT : require('./zip.js');
     const files = [], file = (name, ...pieces) => files.push({ name, pieces });
     let nextId = 1; const nid = () => nextId++;
@@ -697,7 +780,7 @@ const FF = (() => {
         const pe = e.personal, copy = pl.key ? +String(pl.key).split('|')[2] || 0 : 0;
         const raw = pe && oid === pe.oid ? pe.names[copy] : '';
         const named = raw ? { partId: pe.partId, text: pe.textFor ? pe.textFor(raw) : raw, font: pe.fontName, extruder: pe.extFor ? pe.extFor(raw) : null } : null;
-        msObjs.push(cleanObjectSettings(modelSettingsObject(src, oid, rec.newId, leaves, (l) => subIdMap.get(key + '|' + l.path + '|' + l.id), map, pl.ei, named), targetProcess));
+        msObjs.push(cleanObjectSettings(modelSettingsObject(src, oid, rec.newId, leaves, (l) => subIdMap.get(key + '|' + l.path + '|' + l.id), map, pl.ei, named), targetProcess, settings));
         objKey.set(key, rec);
       }
       items.push(`  <item objectid="${rec.newId}" p:UUID="${uuid()}" transform="${fmtT(pl.T)}" printable="1"/>`);
@@ -749,7 +832,7 @@ ${items.join('\n')}
     }
     file('Metadata/model_settings.config', `<?xml version="1.0" encoding="UTF-8"?>\n<config>\n${msObjs.join('\n')}\n${plateBlocks.join('\n')}\n</config>\n`);
 
-    const proj = printer.keep ? buildKeepProject(base.src.project, slots, layoutRes) : buildProject(profiles, printer, processName, slots, base && base.src.project, layoutRes, { keepTemps, usedCount });
+    const proj = printer.keep ? buildKeepProject(base.src.project, slots, layoutRes) : buildProject(profiles, printer, processName, slots, base && base.src.project, layoutRes, { keepTemps, usedCount, settings });
     const { cfg, changed } = proj;
     file('Metadata/project_settings.config', JSON.stringify(cfg, null, 4));
     const blob = new Blob(await zipOut.write(files), { type: 'model/3mf' });
@@ -760,11 +843,11 @@ ${items.join('\n')}
   // Bambu's "-1 = auto" values, which Orca-based slicers (Flash Studio) reject.
   const STRUCT_KEYS = new Set(['name', 'extruder', 'matrix', 'mesh_shared', 'source_file', 'source_object_id', 'source_volume_id',
     'source_offset_x', 'source_offset_y', 'source_offset_z', 'source_in_inches', 'source_in_meters', 'volume_type', 'support_blocker', 'support_enforcer']);
-  function cleanObjectSettings(block, P) {
+  function cleanObjectSettings(block, P, chosen) {
     if (!P) return block;
     return block.replace(/\s*<metadata\s+key="([^"]*)"\s+value="([^"]*)"\s*\/>/g, (m, k, v) => {
       if (STRUCT_KEYS.has(k)) return m;
-      if (P[k] === undefined) return '';
+      if (P[k] === undefined || (chosen && chosen[k] !== undefined)) return ''; // chosen for the whole print
       if (!Array.isArray(P[k]) && v.trim() !== '' && +v < 0 && +P[k] >= 0) return '';
       return m;
     });
@@ -1134,6 +1217,6 @@ ${parts.map((p, i) => `    <part id="${i + 1}" subtype="normal_part">
     return `<mesh><vertices>${v.join('')}</vertices><triangles>${t.join('')}</triangles></mesh>`;
   }
 
-  return { projectFromMeshes, paintHex, textParts, textFit, fromTextAxes, namePlacement, spots, addNamePart, removeNamePart, setNameExtruder, addExtraPart, removeExtraPart, hasExtraPart, setPartMeta, extraId, leavesOf, readAny, readStl, buildProject, buildKeepProject, mul, vertsOf, trisOf, partInfo, solidLeaves, estimate, readSource, usedFilaments, selectedItems, layout, build, matchFilament, preset, normColour, lum, walkPaint, bboxOf };
+  return { projectFromMeshes, paintHex, textParts, textFit, fromTextAxes, namePlacement, spots, addNamePart, removeNamePart, setNameExtruder, addExtraPart, removeExtraPart, hasExtraPart, setPartMeta, extraId, leavesOf, readAny, readStl, buildProject, buildKeepProject, mul, vertsOf, trisOf, partInfo, solidLeaves, estimate, readSource, SETTINGS, FIL_SETTINGS, checkSettings, checkFilamentSettings, usedFilaments, selectedItems, layout, build, matchFilament, preset, normColour, lum, walkPaint, bboxOf };
 })();
 if (typeof module !== 'undefined') module.exports = FF;

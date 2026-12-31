@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "plate-builder",
   "display_name": "Plate Builder",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Lets Claude use the Plate Builder app on this PC: put 3D models on a Flashforge build plate, add names, loops and holes, pick printers and settings, and open the plate in Flash Studio or OrcaSlicer.",
   "author": { "name": "Phil Boorman" },
   "server": {
@@ -20,6 +20,8 @@
     { "name": "clear_plate", "description": "Take everything off the plate" },
     { "name": "set_printer", "description": "Choose the printer and nozzle" },
     { "name": "set_print_profile", "description": "Choose the print profile" },
+    { "name": "set_print_settings", "description": "Fill in the slicer's print settings (walls, infill, brim, supports…)" },
+    { "name": "set_filament_settings", "description": "Change a filament's temperatures, fan or flow" },
     { "name": "use_my_settings", "description": "Use settings saved in OrcaSlicer or Flash Studio" },
     { "name": "set_copies", "description": "How many copies of a model" },
     { "name": "fill_plate", "description": "Fill the plate with copies of a model" },

@@ -4,7 +4,7 @@
 // and opens the app if it isn't running.
 'use strict';
 const fs = require('fs'), path = require('path'), os = require('os'), http = require('http'), { spawn } = require('child_process');
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 
 // ---------- the app ----------
 function linkFile() {
@@ -66,7 +66,7 @@ const num = { type: 'integer', minimum: 1, description: 'Model number on the pla
 const TOOLS = [
   { name: 'plate_status', description: 'What is in Plate Builder now: printer, nozzle, bed size, print profile, the models on the plate (copies, size, names, loops/holes), colour slots, how many plates, and the last message shown.', inputSchema: { type: 'object', properties: {} }, run: () => call('status') },
   { name: 'show_plate', description: 'A picture of the build plate as Plate Builder shows it.', inputSchema: { type: 'object', properties: {} }, image: true, run: () => call('preview') },
-  { name: 'list_options', description: 'The printers, nozzles, print profiles, filaments and fonts Plate Builder can use right now. Settings saved in OrcaSlicer or Flash Studio show as "(yours)".', inputSchema: { type: 'object', properties: {} }, run: async () => Object.assign(await call('printers'), await call('fonts')) },
+  { name: 'list_options', description: 'The printers, nozzles, print profiles, filaments, fonts, and print and filament settings Plate Builder can use right now. Settings saved in OrcaSlicer or Flash Studio show as "(yours)".', inputSchema: { type: 'object', properties: {} }, run: async () => Object.assign(await call('printers'), await call('fonts')) },
   { name: 'find_model_files', description: 'Lists 3D model files (3MF, STL, OBJ, zip, OpenSCAD) in Downloads, Documents\\Plate Builder and the Desktop, newest first. Use before add_model when the person refers to a file they downloaded.', inputSchema: { type: 'object', properties: { search: { type: 'string', description: 'Words that must be in the file name, e.g. "bauble".' }, limit: { type: 'integer', minimum: 1, maximum: 200 } } }, run: (a) => findFiles(a) },
   { name: 'add_model', description: 'Puts a model file from this PC on the plate (3MF, STL, OBJ, a zip of them, or an OpenSCAD .scad).', inputSchema: { type: 'object', properties: { path: { type: 'string', description: 'Full path of the file on this PC.' } }, required: ['path'] },
     run: async ({ path: p }) => { if (!MODEL.test(p)) throw new Error('only 3MF, STL, OBJ, zip and .scad files'); const data = fs.readFileSync(p); return call('addFile', { name: path.basename(p), base64: data.toString('base64') }); } },
@@ -74,6 +74,10 @@ const TOOLS = [
   { name: 'clear_plate', description: 'Takes every model off the plate.', inputSchema: { type: 'object', properties: {} }, run: () => call('clearPlate') },
   { name: 'set_printer', description: 'Chooses the printer (e.g. "Creator 5 Pro", "AD5X", "Adventurer 5M", or "Bambu" to keep a MakerWorld file\'s own settings) and optionally the nozzle size in mm.', inputSchema: { type: 'object', properties: { printer: { type: 'string' }, nozzle: { type: 'number' } }, required: ['printer'] }, run: (a) => call('setPrinter', a) },
   { name: 'set_print_profile', description: 'Chooses the print profile by name, e.g. "0.20mm Standard" or one of the person\'s own "(yours)" settings.', inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] }, run: (a) => call('setPrintProfile', a) },
+  { name: 'set_print_settings', description: 'Sets the slicer\'s print settings for this plate, on top of the print profile: they are already filled in when it opens in Flash Studio. Uses the slicer\'s own names, e.g. {"wall_loops": 3, "sparse_infill_density": "10%", "sparse_infill_pattern": "gyroid", "brim_type": "outer_only", "brim_width": 5, "enable_support": false, "exclude_object": true}. list_options has every name and what it can be. Adds to what is already set; null puts one back to the profile\'s, and clear starts from nothing. Use set_colour for the filament.',
+    inputSchema: { type: 'object', properties: { settings: { type: 'object', description: 'Setting names and values.', additionalProperties: { type: ['string', 'number', 'boolean', 'null'] } }, clear: { type: 'boolean', description: 'Forget the print settings chosen before.' } } }, run: (a) => call('setPrintSettings', a) },
+  { name: 'set_filament_settings', description: 'Changes one colour slot\'s filament settings for this plate, on top of its filament preset. The presets are usually right: only use this when there is a reason to. Any of: nozzle and bed (°C, the first layer too unless nozzle_first_layer or bed_first_layer is given), fan_min and fan_max (%), flow_ratio, max_volumetric_speed (mm³/s), pressure_advance. null puts one back; clear forgets them all. Choosing another filament for the slot also drops them.',
+    inputSchema: { type: 'object', properties: { slot: { type: 'integer', minimum: 1 }, settings: { type: 'object', additionalProperties: { type: ['string', 'number', 'null'] } }, clear: { type: 'boolean' } }, required: ['slot'] }, run: (a) => call('setFilamentSettings', a) },
   { name: 'use_my_settings', description: 'Turns on or off using the print and filament settings the person saved in OrcaSlicer or Flash Studio.', inputSchema: { type: 'object', properties: { on: { type: 'boolean' } }, required: ['on'] }, run: (a) => call('setUseMySettings', a) },
   { name: 'set_copies', description: 'How many copies of a model to print (not for named models: each name makes one copy).', inputSchema: { type: 'object', properties: { number: num, copies: { type: 'integer', minimum: 1, maximum: 200 } }, required: ['number', 'copies'] }, run: (a) => call('setCopies', a) },
   { name: 'fill_plate', description: 'As many copies of a model as fit on one plate with everything else.', inputSchema: { type: 'object', properties: { number: num }, required: ['number'] }, run: (a) => call('fillPlate', a) },
@@ -98,7 +102,7 @@ async function handle(msg) {
   if (id === undefined) return; // notifications
   try {
     if (method === 'initialize') return out({ jsonrpc: '2.0', id, result: { protocolVersion: (params && params.protocolVersion) || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'plate-builder', version: VERSION },
-      instructions: 'Plate Builder combines 3D models onto one build plate for Flashforge printers (Creator 5 Pro, AD5X, Adventurer 5M), personalises them with names, and opens the plate in Flash Studio or OrcaSlicer. Start with plate_status. Models are numbered from 1.' } });
+      instructions: 'Plate Builder combines 3D models onto one build plate for Flashforge printers (Creator 5 Pro, AD5X, Adventurer 5M), personalises them with names, and opens the plate in Flash Studio or OrcaSlicer. Start with plate_status. Choose the filament (set_colour) and print settings (set_print_settings) that suit the model before open_plate, so nothing has to be typed into the slicer, and tell the person what you set. The person checks the plate and presses Slice and Print themselves. Models are numbered from 1.' } });
     if (method === 'ping') return out({ jsonrpc: '2.0', id, result: {} });
     if (method === 'tools/list') return out({ jsonrpc: '2.0', id, result: { tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) } });
     if (method === 'tools/call') {
