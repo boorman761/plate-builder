@@ -451,7 +451,7 @@ function writeClaudeLink() {
   if (!linkKey) linkKey = crypto.randomBytes(24).toString('hex');
   try { fs.writeFileSync(LINK_FILE(), JSON.stringify({ port: INBOX_PORT, key: linkKey, exe: process.execPath, app: process.argv.slice(1).find((a) => !a.startsWith('-')) || '' }), { mode: 0o600 }); } catch (e) { console.error('claude-link', e.message); }
 }
-const API_CALLS = new Set(['status', 'printers', 'setPrinter', 'setPrintProfile', 'setUseMySettings', 'addFile', 'removeModel', 'clearPlate', 'setCopies', 'setSize', 'fillPlate', 'fonts', 'setNames', 'removeName', 'setExtras', 'setColour', 'preview', 'open']);
+const API_CALLS = new Set(['status', 'printers', 'setPrinter', 'setPrintProfile', 'setPrintSettings', 'setFilamentSettings', 'setUseMySettings', 'addFile', 'removeModel', 'clearPlate', 'setCopies', 'setSize', 'fillPlate', 'fonts', 'setNames', 'removeName', 'setExtras', 'setColour', 'preview', 'open']);
 function claudeApi(req, res, u, origin) {
   const send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
   if (origin || req.method !== 'POST' || !linkKey || req.headers['x-plate-builder-key'] !== linkKey) return send(403, { ok: false, error: 'not allowed' });

@@ -42,6 +42,17 @@ const ok = (n, c) => console.log((c ? 'PASS ' : 'FAIL ') + n);
   ok('Model added', added.added === 1 && added.models.length === 1);
   const pr = await tool('set_printer', { printer: 'Creator 5 Pro' });
   ok('Printer set', pr.printer === 'Creator 5 Pro');
+  const fil = await tool('set_colour', { slot: 1, filament: 'Generic PETG' });
+  ok('Generic PETG can be chosen', fil.colours[0].filament === 'Generic PETG');
+  const set = await tool('set_print_settings', { settings: { wall_loops: 3, sparse_infill_density: '10%', sparse_infill_pattern: 'gyroid', exclude_object: true } });
+  ok('Print settings set', set.printSettings.wall_loops === '3' && set.printSettings.sparse_infill_density === '10%' && set.printSettings.exclude_object === '1');
+  ok('and shown on the page', /Walls: 3, Infill: 10%, Infill pattern: gyroid, Exclude objects: on/.test(await win.locator('#chosen').innerText()));
+  const fs1 = await tool('set_filament_settings', { slot: 1, settings: { nozzle: 245 } });
+  ok('Filament temperature set', fs1.colours[0].settings.nozzle === '245');
+  const no1 = await rpc('tools/call', { name: 'set_print_settings', arguments: { settings: { sparse_infill_pattern: 'spaghetti' } } });
+  ok('A made-up choice is refused, with the real ones', no1.result.isError && /gyroid/.test(no1.result.content[0].text));
+  const no2 = await rpc('tools/call', { name: 'set_filament_settings', arguments: { slot: 1, settings: { nozzle: 400 } } });
+  ok('A nozzle temperature the filament can’t take is refused', no2.result.isError && /220 to 260/.test(no2.result.content[0].text));
   const nm = await tool('set_names', { number: 1, names: ['Emma', 'Jack | 2026'], font: 'Pacifico', options: { symbol: 'heart' } });
   console.log('   ', nm.message);
   ok('Names added', nm.model && nm.model.copies === 2 && nm.model.name.names.length === 2);
@@ -54,6 +65,14 @@ const ok = (n, c) => console.log((c ? 'PASS ' : 'FAIL ') + n);
   const op = await tool('open_plate', { slicer: 'orcaslicer' });
   console.log('   ', op.message); await new Promise((r) => setTimeout(r, 2500));
   ok('Opened in OrcaSlicer from the Microsoft Store', fs.existsSync(opened) && /\.3mf/.test(fs.readFileSync(opened, 'utf8')));
+  if (fs.existsSync(opened)) {
+    const JSZip = require(path.join(ROOT, 'web', 'vendor', 'jszip', 'jszip.min.js'));
+    const cfg = JSON.parse(await (await JSZip.loadAsync(fs.readFileSync(fs.readFileSync(opened, 'utf8').trim()))).file('Metadata/project_settings.config').async('string'));
+    ok('The opened file carries the settings', cfg.wall_loops === '3' && cfg.exclude_object === '1' && cfg.filament_settings_id[0] === 'Generic PETG @FF C5P' && cfg.nozzle_temperature[0] === '245'
+      && ['wall_loops', 'sparse_infill_density', 'sparse_infill_pattern', 'exclude_object'].every((k) => cfg.different_settings_to_system[0].split(';').includes(k)) && /nozzle_temperature/.test(cfg.different_settings_to_system[1]));
+  }
+  const back = await tool('set_colour', { slot: 1, filament: 'Flashforge PLA Basic' });
+  ok('Another filament drops the old one’s temperature', !back.colours[0].settings);
   const bad = await rpc('tools/call', { name: 'remove_model', arguments: { number: 5 } });
   ok('Clear error for a wrong number', bad.result.isError && /no model 5/.test(bad.result.content[0].text));
 
