@@ -2074,7 +2074,7 @@ __CORE__
     nozzle_temperature: 'Nozzle', nozzle_temperature_initial_layer: 'First layer nozzle', hot_plate_temp: 'Bed', hot_plate_temp_initial_layer: 'First layer bed', textured_plate_temp: 'Textured bed',
     textured_plate_temp_initial_layer: 'First layer textured bed', cool_plate_temp: 'Cool plate', cool_plate_temp_initial_layer: 'First layer cool plate', eng_plate_temp: 'Engineering plate', eng_plate_temp_initial_layer: 'First layer engineering plate' };
   const show = (v) => esc(Array.isArray(v) ? v[0] : v).replace(/^1$/, 'on').replace(/^0$/, 'off').replace(/_/g, ' ');
-  Object.assign(FRIENDLY, { exclude_object: 'Exclude objects', initial_layer_speed: 'First layer speed', initial_layer_infill_speed: 'First layer infill speed', outer_wall_speed: 'Outer wall speed', inner_wall_speed: 'Inner wall speed',
+  Object.assign(FRIENDLY, { curr_bed_type: 'Plate', exclude_object: 'Exclude objects', initial_layer_speed: 'First layer speed', initial_layer_infill_speed: 'First layer infill speed', outer_wall_speed: 'Outer wall speed', inner_wall_speed: 'Inner wall speed',
     sparse_infill_speed: 'Infill speed', internal_solid_infill_speed: 'Solid infill speed', top_surface_speed: 'Top surface speed' });
   const FIL_FRIENDLY = { nozzle: 'nozzle', nozzle_first_layer: 'first layer nozzle', bed: 'bed', bed_first_layer: 'first layer bed', fan_min: 'lowest fan', fan_max: 'highest fan', flow_ratio: 'flow', max_volumetric_speed: 'most plastic per second', pressure_advance: 'pressure advance' };
   const FIL_UNIT = { nozzle: '°C', nozzle_first_layer: '°C', bed: '°C', bed_first_layer: '°C', fan_min: '%', fan_max: '%', max_volumetric_speed: ' mm³' };
