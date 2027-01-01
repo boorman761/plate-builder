@@ -23,7 +23,7 @@ const box = (name, ext) => ({ name, ext, verts: [0, 0, 0, 20, 0, 0, 20, 20, 0, 0
       return { c: JSON.parse(await z.file('Metadata/project_settings.config').async('string')), ms: await z.file('Metadata/model_settings.config').async('string') };
     };
     const slots = two.map((preset, i) => ({ colour: i ? '#0000FF' : '#FFFFFF', preset, settings: i ? { nozzle: '245', bed: '80' } : null }));
-    const { c, ms } = await build(slots, settings), d = c.different_settings_to_system, plain = (await build(slots.map((s) => ({ ...s, settings: null })))).c;
+    const { c, ms } = await build(slots, settings), d = c.different_settings_to_system, plain = (await build(slots.map((s) => ({ ...s, settings: null })))).c, smooth = (await build(slots, FF.checkSettings({ curr_bed_type: 'high temp plate' }))).c;
     ok(model + ': settings are in the file', c.wall_loops === '3' && c.sparse_infill_density === '10%' && c.sparse_infill_pattern === 'gyroid' && c.brim_type === 'outer_only' && c.exclude_object === '1' && c.enable_support === '0');
     ok(model + ': and listed, even ones that match the profile', Object.keys(settings).every((k) => d[0].split(';').includes(k)) && new Set(d[0].split(';')).size === d[0].split(';').length);
     ok(model + ': a list for the profile, each filament and the printer', d.length === 4 && c.inherits_group.length === 4 && d[1] === '' && d[3] === '');
@@ -33,6 +33,7 @@ const box = (name, ext) => ({ name, ext, verts: [0, 0, 0, 20, 0, 0, 20, 20, 0, 0
     ok(model + ': both filaments by name', c.filament_settings_id.join() === two.join() && c.filament_type.join() === 'PLA,PETG' && c.filament_colour.length === 2);
     ok(model + ': an object’s own walls give way, its other settings stay', !/key="wall_loops"/.test(ms) && /key="top_shell_layers" value="7"/.test(ms));
     ok(model + ': nothing chosen, nothing listed', !/wall_loops|exclude_object/.test(plain.different_settings_to_system.join()));
+    ok(model + ': says which plate, and not as a profile change', plain.curr_bed_type === 'Textured PEI Plate' && smooth.curr_bed_type === 'High Temp Plate' && !/curr_bed_type/.test(smooth.different_settings_to_system.join()));
     ok(model + ': one filament', (await build(slots.slice(1), settings)).c.different_settings_to_system.length === 3);
   }
   ok('Unknown setting refused', refused(() => FF.checkSettings({ walls: 3 }), /no print setting called "walls"/) && refused(() => FF.checkSettings({ constructor: 1 }), /no print setting/));

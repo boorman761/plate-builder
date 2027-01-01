@@ -491,6 +491,7 @@ const FF = (() => {
   const PATTERNS = ['concentric', 'grid', 'line', 'cubic', 'triangles', 'tri-hexagon', 'gyroid', 'honeycomb', 'adaptivecubic', 'alignedrectilinear', '3dhoneycomb', 'hilbertcurve', 'archimedeanchords', 'octagramspiral', 'supportcubic', 'lightning', 'crosshatch', 'quartercubic'];
   const SURFACES = ['monotonic', 'monotonicline', 'concentric', 'alignedrectilinear', 'hilbertcurve', 'archimedeanchords', 'octagramspiral'];
   const SETTINGS = {
+    curr_bed_type: ['Textured PEI Plate', 'High Temp Plate'], // High Temp Plate is a smooth one
     layer_height: [0.04, 0.6], initial_layer_print_height: [0.05, 0.6], wall_loops: [0, 50, 'int'], top_shell_layers: [0, 100, 'int'], bottom_shell_layers: [0, 100, 'int'],
     top_shell_thickness: [0, 20], bottom_shell_thickness: [0, 20], sparse_infill_density: '%', sparse_infill_pattern: PATTERNS, infill_direction: [0, 360], infill_wall_overlap: '%',
     top_surface_pattern: SURFACES, bottom_surface_pattern: SURFACES, enable_support: 'bool', support_type: ['normal(auto)', 'tree(auto)', 'normal(manual)', 'tree(manual)'],
@@ -510,7 +511,7 @@ const FF = (() => {
   function settingValue(name, rule, value) {
     const v = String(value).trim().toLowerCase();
     if (Array.isArray(rule) && typeof rule[0] === 'string') {
-      const flat = (x) => x.replace(/[\s_-]/g, ''), hit = rule.find((x) => x === v) || rule.find((x) => flat(x) === flat(v));
+      const flat = (x) => x.toLowerCase().replace(/[\s_-]/g, ''), hit = rule.find((x) => x === v) || rule.find((x) => flat(x) === flat(v));
       if (!hit) throw new Error(`${name} can be: ${rule.join(', ')}`);
       return hit;
     }
@@ -563,6 +564,9 @@ const FF = (() => {
     }
     if (printer.vendor === 'bbl') cfg.filament_map = slots.map(() => '1');
     cfg.filament_colour = slots.map((s) => s.colour);
+    // Always say which plate: without it the slicer can take the cool plate's bed temperature (0 for PETG), and parts
+    // come loose. Flashforge's printers come with the textured one.
+    cfg.curr_bed_type = SETTINGS.curr_bed_type[0];
     // keep the original model's print properties
     const changed = [], clamped = [];
     // Only carry what the author actually changed from their own printer's defaults (listed in the
@@ -650,7 +654,7 @@ const FF = (() => {
     cfg.printer_settings_id = printer.machine;
     cfg.filament_settings_id = slots.map((s) => (U.filament && U.filament[s.preset] ? U.filament[s.preset].name : s.preset));
     cfg.inherits_group = [up ? up.parent : ''].concat(slots.map((s) => (U.filament && U.filament[s.preset] ? U.filament[s.preset].parent : '')), ['']);
-    const procDiff = [...new Set(changed.concat(up ? up.keys : [], Object.keys(chosen)))];
+    const procDiff = [...new Set(changed.concat(up ? up.keys : [], Object.keys(chosen).filter((k) => k !== 'curr_bed_type')))]; // the plate isn't part of the print profile
     cfg.different_settings_to_system = [procDiff.join(';')].concat(slots.map((s, i) => [...new Set((U.filament && U.filament[s.preset] ? U.filament[s.preset].keys : []).concat(filChosen[i]))].join(';')), ['']);
     cfg.name = 'project_settings'; cfg.from = 'project'; cfg.version = printer.cfgVersion || '2.3.1.0';
     return { cfg, changed, temps, clamped, authoredOnly: !!authored, kept, chosen, mine: { process: up ? up.name : null, filaments: slots.map((s) => (U.filament && U.filament[s.preset] ? U.filament[s.preset].name : null)) } };

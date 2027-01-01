@@ -19,6 +19,7 @@ Read README.md for the layout. This file holds what was learned the hard way.
 
 - Creator 5 filaments OrcaSlicer's repository lacks (Generic PETG…) come from the installed Flash Studio: core/add_flash_studio_filaments.py, run after build_profiles.py.
 - How Flash Studio reads a project: it picks the presets by name, puts every setting back to its own installed default, and keeps only the keys listed in different_settings_to_system. A changed setting that isn't listed is lost.
+- The plate type (curr_bed_type) must always be in the file: Flash Studio's source falls back to the cool plate without it (bed 0 °C for PETG). buildProject writes "Textured PEI Plate" unless set_print_settings says otherwise.
 - Settings chosen for this print (S.settings, and slotEdits[k].fil for a filament; Claude's set_print_settings and set_filament_settings): they beat the profile, your own presets, the author's settings and per-object settings, are always listed as changed, are remembered with the plate and show under Print settings. FF.SETTINGS lists what's allowed. A slot's filament settings only count while that filament is in it. Test: tests/print_settings.js, tests/desktop/claude_link.js. Checked in Flash Studio 1.7.26 (31 Dec 2026, one filament): %APPDATA%\Orca-Flashforge\recovery\<date>\Metadata\.*.gcode lists every setting a slice used.
 
 ## Phone slicer (three-slicer, beta)
